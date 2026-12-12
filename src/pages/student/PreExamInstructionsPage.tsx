@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { AlertTriangle, ArrowLeft, Clock, Lock, Play, ShieldCheck } from 'lucide-react';
+import { formatDurationUntil, getExamScheduleState } from '../../lib/grading';
 import { EdgeFunctionError, invokeEdgeFunction, supabase } from '../../lib/supabase';
 import type { Exam } from '../../types/database';
 import { Badge } from '../../components/ui/Badge';
@@ -13,6 +14,8 @@ export function PreExamInstructionsPage() {
   const { signOut } = useAuth();
 
   const [exam, setExam] = useState<Exam | null>(null);
+  const [serverOffsetMs, setServerOffsetMs] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [acknowledged, setAcknowledged] = useState(false);
   const [loading, setLoading] = useState(true);
   const [starting, setStarting] = useState(false);
@@ -21,21 +24,51 @@ export function PreExamInstructionsPage() {
 
   useEffect(() => {
     if (!examId) return;
-    setLoading(true);
-    supabase
-      .from('exams')
-      .select('*, subjects(code, name), classes(name)')
-      .eq('id', examId)
-      .single()
-      .then(({ data, error: err }) => {
-        if (err) setError(err.message);
-        else setExam(data as Exam);
-        setLoading(false);
-      });
+    let active = true;
+    Promise.all([
+      supabase
+        .from('exams')
+        .select('*, subjects(code, name), classes(name)')
+        .eq('id', examId)
+        .single(),
+      supabase.rpc('get_server_time'),
+    ]).then(([examRes, srvRes]) => {
+      if (!active) return;
+      if (examRes.error) setError(examRes.error.message);
+      else setExam(examRes.data as Exam);
+      if (typeof srvRes.data === 'string') {
+        setServerOffsetMs(new Date(srvRes.data).getTime() - Date.now());
+      }
+      setLoading(false);
+    });
+    return () => {
+      active = false;
+    };
   }, [examId]);
+
+  // Live 1s countdown & periodic server clock resync so exam unlocks right on time
+  useEffect(() => {
+    const tick = window.setInterval(() => setNowMs(Date.now()), 1000);
+    const resync = window.setInterval(async () => {
+      const { data } = await supabase.rpc('get_server_time');
+      if (typeof data === 'string') {
+        setServerOffsetMs(new Date(data).getTime() - Date.now());
+      }
+    }, 60_000);
+    return () => {
+      window.clearInterval(tick);
+      window.clearInterval(resync);
+    };
+  }, []);
 
   const handleStartExam = async () => {
     if (!exam) return;
+    const schedule = getExamScheduleState(exam.start_time, exam.end_time, serverOffsetMs, nowMs);
+    if (exam.status !== 'published' || schedule.phase !== 'open') {
+      setError('This examination is currently locked and cannot be started yet.');
+      return;
+    }
+
     setStarting(true);
     setError(null);
     setSessionExpired(false);
@@ -83,6 +116,11 @@ export function PreExamInstructionsPage() {
     );
   }
 
+  const schedule = getExamScheduleState(exam.start_time, exam.end_time, serverOffsetMs, nowMs);
+  const isLockedBeforeStart = exam.status === 'published' && schedule.phase === 'locked_before_start';
+  const isClosedOrUnpublished = exam.status !== 'published' || schedule.phase === 'closed';
+  const isUnlocked = exam.status === 'published' && schedule.phase === 'open';
+
   return (
     <div className="mx-auto max-w-3xl space-y-6">
       <button
@@ -98,11 +136,41 @@ export function PreExamInstructionsPage() {
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="navy">{exam.subjects?.code} — {exam.subjects?.name}</Badge>
             {exam.classes?.name && <Badge variant="royal">{exam.classes.name}</Badge>}
+            {isLockedBeforeStart && (
+              <Badge variant="warning">
+                <Lock className="h-3 w-3" /> Locked Until Scheduled Time
+              </Badge>
+            )}
             {exam.seb_enabled && <Badge variant="danger">Safe Exam Browser Required</Badge>}
           </div>
           <h1 className="text-2xl font-extrabold text-slate-900">{exam.title}</h1>
           {exam.description && <p className="text-sm text-slate-600">{exam.description}</p>}
         </div>
+
+        {isLockedBeforeStart && (
+          <div className="rounded-2xl border border-amber-300 bg-amber-50 p-5 text-center space-y-2">
+            <div className="inline-flex items-center gap-2 rounded-full bg-amber-200/70 px-3 py-1 text-xs font-bold uppercase tracking-wider text-amber-950">
+              <Lock className="h-3.5 w-3.5" />
+              Examination Locked Until Scheduled Time
+            </div>
+            <p className="text-sm text-amber-900">
+              This examination opens on{' '}
+              <strong>{new Date(exam.start_time).toLocaleString()}</strong>. It will unlock automatically when the countdown reaches zero.
+            </p>
+            <p className="font-mono text-2xl font-extrabold text-navy-900">
+              {formatDurationUntil(schedule.secondsUntilStart)}
+            </p>
+          </div>
+        )}
+
+        {isClosedOrUnpublished && (
+          <div className="rounded-2xl border border-red-200 bg-red-50 p-5 text-center space-y-1">
+            <p className="text-sm font-bold text-red-900">Examination Window Closed</p>
+            <p className="text-xs text-red-700">
+              This examination is no longer accepting new attempts.
+            </p>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
           <div className="rounded-xl bg-slate-50 p-3 border border-slate-200">
@@ -182,10 +250,15 @@ export function PreExamInstructionsPage() {
           </div>
         )}
 
-        <label className="flex items-start gap-3 rounded-xl border border-slate-200 p-4 text-sm text-slate-700 cursor-pointer">
+        <label
+          className={`flex items-start gap-3 rounded-xl border border-slate-200 p-4 text-sm ${
+            isUnlocked ? 'text-slate-700 cursor-pointer' : 'bg-slate-50 text-slate-400 cursor-not-allowed'
+          }`}
+        >
           <input
             type="checkbox"
             className="mt-1"
+            disabled={!isUnlocked}
             checked={acknowledged}
             onChange={(e) => setAcknowledged(e.target.checked)}
           />
@@ -197,16 +270,25 @@ export function PreExamInstructionsPage() {
         <div className="flex items-center justify-between pt-2">
           <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
             <ShieldCheck className="h-4 w-4 text-emerald-600" />
-            Server-synced timer & auto-save active
+            Server-synced timer &amp; auto-save active
           </span>
           <button
             type="button"
-            disabled={!acknowledged || starting}
+            disabled={!isUnlocked || !acknowledged || starting}
             onClick={handleStartExam}
             className="inline-flex items-center gap-2 rounded-xl bg-navy-900 px-6 py-3 text-sm font-bold text-white shadow-sm hover:bg-navy-800 disabled:opacity-50"
           >
-            <Play className="h-4 w-4" />
-            {starting ? 'Starting Session...' : 'Start Examination'}
+            {isLockedBeforeStart ? (
+              <>
+                <Lock className="h-4 w-4" />
+                Locked Until {new Date(exam.start_time).toLocaleTimeString()}
+              </>
+            ) : (
+              <>
+                <Play className="h-4 w-4" />
+                {starting ? 'Starting Session...' : 'Start Examination'}
+              </>
+            )}
           </button>
         </div>
 

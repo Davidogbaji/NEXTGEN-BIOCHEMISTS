@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { validateQuestionImportRows } from '../lib/questionImport';
+import { parseBulkQuestionText, validateQuestionImportRows } from '../lib/questionImport';
 import type { ClassGroup, Subject } from '../types/database';
 
 const SUBJECTS: Subject[] = [
@@ -124,5 +124,52 @@ describe('Bulk Question Import Validator', () => {
     expect(result.errors[0].rowNumber).toBe(2);
     expect(result.errors[1].rowNumber).toBe(3);
     expect(result.errors[2].rowNumber).toBe(4);
+  });
+
+  it('accepts flexible header aliases, option text answers, and bulk pasted text', () => {
+    const pasted = `
+1. Which organelle produces ATP?
+A. Nucleus
+B. Mitochondria
+C. Ribosome
+D. Golgi
+Answer: B
+Marks: 2
+
+2. Explain glycolysis in detail.
+Type: theory
+Marks: 10
+Answer: Mention glucose phosphorylation and pyruvate
+`;
+    const parsedRows = parseBulkQuestionText(pasted);
+    expect(parsedRows).toHaveLength(2);
+
+    const validated = validateQuestionImportRows(
+      [
+        ...parsedRows,
+        {
+          // Simulate spreadsheet with human-friendly headers & full option text answer
+          Question: 'What is 3 * 3?',
+          Type: 'objective',
+          A: '6',
+          B: '9',
+          C: '12',
+          Answer: '9',
+          Marks: 2,
+        } as Record<string, unknown>,
+      ],
+      SUBJECTS,
+      CLASSES,
+      'sub-1',
+    );
+
+    expect(validated.errors).toHaveLength(0);
+    expect(validated.validRows).toHaveLength(3);
+    expect(validated.validRows[0].isAutoMarked).toBe(true);
+    expect(validated.validRows[0].payload.correct_answer).toEqual({ optionId: 'b' });
+    expect(validated.validRows[1].isAutoMarked).toBe(false);
+    expect(validated.validRows[1].payload.question_type).toBe('theory');
+    expect(validated.validRows[2].payload.question_type).toBe('mcq');
+    expect(validated.validRows[2].payload.correct_answer).toEqual({ optionId: 'b' });
   });
 });

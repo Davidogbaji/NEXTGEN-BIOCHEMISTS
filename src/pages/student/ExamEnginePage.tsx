@@ -28,8 +28,10 @@ import {
 import { invokeEdgeFunction, supabase } from '../../lib/supabase';
 import type {
   ExamAttempt,
+  ExamResult,
   StudentAnswer,
   StudentQuestionDTO,
+  Submission,
   ViolationType,
 } from '../../types/database';
 import { Badge } from '../../components/ui/Badge';
@@ -92,6 +94,10 @@ export function ExamEnginePage() {
   const [submitModalOpen, setSubmitModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittedNotice, setSubmittedNotice] = useState<string | null>(null);
+  const [submittedSummary, setSubmittedSummary] = useState<{
+    submission: Submission | null;
+    result: ExamResult | null;
+  } | null>(null);
 
   const [violationCount, setViolationCount] = useState(0);
   const [violationDialog, setViolationDialog] = useState<{
@@ -229,7 +235,10 @@ export function ExamEnginePage() {
       try {
         // Save all student answers before any submission (especially forced/timer submission)
         await flushAllDrafts();
-        await invokeEdgeFunction('submit-exam', {
+        const res = await invokeEdgeFunction<{
+          submission?: Submission | null;
+          result?: ExamResult | null;
+        }>('submit-exam', {
           attemptId: data.attempt.id,
           submissionMode: mode,
         });
@@ -237,6 +246,10 @@ export function ExamEnginePage() {
         if (document.fullscreenElement) {
           await document.exitFullscreen?.().catch(() => {});
         }
+        setSubmittedSummary({
+          submission: res.submission ?? null,
+          result: res.result ?? null,
+        });
         setSubmittedNotice(
           mode === 'timer_expired'
             ? 'Time expired. Your saved answers were automatically submitted.'
@@ -486,12 +499,51 @@ export function ExamEnginePage() {
   }
 
   if (submittedNotice) {
+    const pubResult = submittedSummary?.result?.is_published ? submittedSummary.result : null;
+    const sub = submittedSummary?.submission;
+
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
         <div className="max-w-lg w-full rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-lg space-y-4">
           <CheckCircle2 className="mx-auto h-14 w-14 text-emerald-600" />
           <h1 className="text-2xl font-extrabold text-slate-900">Examination Completed</h1>
           <p className="text-sm text-slate-600 leading-relaxed">{submittedNotice}</p>
+
+          {pubResult ? (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-2">
+              <p className="text-xs font-bold uppercase tracking-wider text-emerald-800">
+                Instant Auto-Marked Result
+              </p>
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div>
+                  <p className="text-xs text-slate-500">Score</p>
+                  <p className="text-lg font-extrabold text-slate-900">
+                    {pubResult.total_score}/{pubResult.max_score}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Percentage</p>
+                  <p className="text-lg font-extrabold text-royal-600">{pubResult.percentage}%</p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Grade</p>
+                  <p className="text-lg font-extrabold text-navy-900">
+                    {pubResult.grade} ({pubResult.passed ? 'PASS' : 'FAIL'})
+                  </p>
+                </div>
+              </div>
+            </div>
+          ) : sub?.grading_status === 'pending_manual' ? (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 space-y-1">
+              <p className="font-bold">
+                Objective Questions Auto-Marked: {sub.objective_score} marks
+              </p>
+              <p>
+                Theory questions require manual marking by your tutor before your final result is published.
+              </p>
+            </div>
+          ) : null}
+
           <div className="pt-3 flex flex-wrap justify-center gap-3">
             <button
               type="button"

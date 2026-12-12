@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Award, BookOpenCheck, Calendar, Clock, History, Lock, Play } from 'lucide-react';
+import { formatDurationUntil, getExamScheduleState } from '../../lib/grading';
 import { supabase } from '../../lib/supabase';
 import type { Exam, ExamAttempt, ExamResult } from '../../types/database';
 import { Badge } from '../../components/ui/Badge';
@@ -12,10 +13,12 @@ export function StudentDashboard() {
   const [exams, setExams] = useState<Exam[]>([]);
   const [attempts, setAttempts] = useState<ExamAttempt[]>([]);
   const [results, setResults] = useState<ExamResult[]>([]);
+  const [serverOffsetMs, setServerOffsetMs] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const loadDashboard = async () => {
+  const loadDashboard = useCallback(async () => {
     if (!profile?.id) {
       setLoading(false);
       return;
@@ -23,7 +26,7 @@ export function StudentDashboard() {
     setLoading(true);
     setError(null);
     try {
-      const [exRes, attRes, resRes] = await Promise.all([
+      const [exRes, attRes, resRes, srvRes] = await Promise.all([
         supabase
           .from('exams')
           .select('*, subjects(code, name), classes(name)')
@@ -40,11 +43,15 @@ export function StudentDashboard() {
           .eq('student_id', profile.id)
           .eq('is_published', true)
           .order('published_at', { ascending: false }),
+        supabase.rpc('get_server_time'),
       ]);
 
       if (exRes.error) throw exRes.error;
       if (attRes.error) throw attRes.error;
       if (resRes.error) throw resRes.error;
+      if (typeof srvRes.data === 'string') {
+        setServerOffsetMs(new Date(srvRes.data).getTime() - Date.now());
+      }
 
       setExams((exRes.data as Exam[]) ?? []);
       setAttempts((attRes.data as ExamAttempt[]) ?? []);
@@ -54,19 +61,27 @@ export function StudentDashboard() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [profile?.id]);
 
   useEffect(() => {
-    loadDashboard();
-  }, [profile?.id]);
+    void loadDashboard();
+  }, [loadDashboard]);
+
+  useEffect(() => {
+    const tick = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(tick);
+  }, []);
 
   if (loading) return <LoadingSpinner label="Loading your examinations..." />;
 
-  const now = new Date();
   const availableExams = exams.filter(
-    (e) => new Date(e.start_time) <= now && new Date(e.end_time) > now,
+    (e) => getExamScheduleState(e.start_time, e.end_time, serverOffsetMs, nowMs).phase === 'open',
   );
-  const upcomingExams = exams.filter((e) => new Date(e.start_time) > now);
+  const upcomingExams = exams.filter(
+    (e) =>
+      getExamScheduleState(e.start_time, e.end_time, serverOffsetMs, nowMs).phase ===
+      'locked_before_start',
+  );
   const activeAttempt = attempts.find((a) => a.status === 'in_progress');
 
   return (
@@ -193,20 +208,28 @@ export function StudentDashboard() {
             {upcomingExams.length === 0 ? (
               <p className="py-4 text-center text-sm text-slate-500">No upcoming scheduled exams.</p>
             ) : (
-              upcomingExams.map((ex) => (
-                <div
-                  key={ex.id}
-                  className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-4 py-3 text-sm"
-                >
-                  <div>
-                    <p className="font-semibold text-slate-900">{ex.title}</p>
-                    <p className="text-xs text-slate-500">
-                      Starts: {new Date(ex.start_time).toLocaleString()}
-                    </p>
+              upcomingExams.map((ex) => {
+                const sched = getExamScheduleState(ex.start_time, ex.end_time, serverOffsetMs, nowMs);
+                return (
+                  <div
+                    key={ex.id}
+                    className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3 text-sm"
+                  >
+                    <div>
+                      <p className="font-semibold text-slate-900 flex items-center gap-1.5">
+                        <Lock className="h-3.5 w-3.5 text-amber-700" />
+                        {ex.title}
+                      </p>
+                      <p className="text-xs text-slate-600">
+                        Locked until {new Date(ex.start_time).toLocaleString()}
+                      </p>
+                    </div>
+                    <Badge variant="warning">
+                      Unlocks in {formatDurationUntil(sched.secondsUntilStart)}
+                    </Badge>
                   </div>
-                  <Badge variant="royal">{ex.duration_minutes} mins</Badge>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
 

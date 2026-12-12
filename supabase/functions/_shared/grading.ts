@@ -14,6 +14,23 @@ export const DEFAULT_GRADING_SCALE: GradeBand[] = [
   { grade: 'F', minPercentage: 0, remark: 'Fail' },
 ];
 
+export function isQuestionAutoGradable(
+  questionType: string,
+  correctAnswer?: Record<string, unknown> | null,
+): boolean {
+  if (['mcq', 'true_false', 'fill_blank', 'multi_select'].includes(questionType)) {
+    return true;
+  }
+  if (
+    questionType === 'short_answer' &&
+    Array.isArray(correctAnswer?.acceptedAnswers) &&
+    correctAnswer.acceptedAnswers.length > 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function evaluateObjectiveQuestion(
   questionType: string,
   correctAnswer: Record<string, unknown>,
@@ -43,7 +60,12 @@ export function evaluateObjectiveQuestion(
     return { isCorrect, score: isCorrect ? maxMarks : 0 };
   }
 
-  if (questionType === 'fill_blank') {
+  if (
+    questionType === 'fill_blank' ||
+    (questionType === 'short_answer' &&
+      Array.isArray(correctAnswer?.acceptedAnswers) &&
+      correctAnswer.acceptedAnswers.length > 0)
+  ) {
     const accepted = Array.isArray(correctAnswer?.acceptedAnswers)
       ? correctAnswer.acceptedAnswers.map((v) => String(v))
       : [];
@@ -146,7 +168,10 @@ export async function finalizeAttemptAndGrade(
     maxScore += maxMarks;
 
     const existingAns = answerMap.get(q.id);
-    const isObjective = ['mcq', 'true_false', 'fill_blank', 'multi_select'].includes(q.question_type);
+    const isObjective = isQuestionAutoGradable(
+      q.question_type,
+      (q.correct_answer as Record<string, unknown>) ?? {},
+    );
 
     if (isObjective) {
       const studentAnsJson = (existingAns?.answer_json as Record<string, unknown>) ?? {};

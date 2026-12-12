@@ -24,6 +24,26 @@ export function isObjectiveQuestionType(type: QuestionType): boolean {
   return OBJECTIVE_QUESTION_TYPES.has(type);
 }
 
+/**
+ * Determines whether a question can be auto-marked without manual tutor grading.
+ * All objective types (mcq, true_false, fill_blank, multi_select) are auto-marked;
+ * short_answer is auto-marked when acceptedAnswers are provided; theory always requires manual marking.
+ */
+export function isQuestionAutoGradable(
+  type: QuestionType,
+  correctAnswer?: CorrectAnswerPayload | null,
+): boolean {
+  if (OBJECTIVE_QUESTION_TYPES.has(type)) return true;
+  if (
+    type === 'short_answer' &&
+    Array.isArray(correctAnswer?.acceptedAnswers) &&
+    correctAnswer.acceptedAnswers.length > 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function evaluateObjectiveAnswer(
   questionType: QuestionType,
   correctAnswer: CorrectAnswerPayload,
@@ -51,7 +71,12 @@ export function evaluateObjectiveAnswer(
     return { isCorrect, score: isCorrect ? maxMarks : 0 };
   }
 
-  if (questionType === 'fill_blank') {
+  if (
+    questionType === 'fill_blank' ||
+    (questionType === 'short_answer' &&
+      Array.isArray(correctAnswer.acceptedAnswers) &&
+      correctAnswer.acceptedAnswers.length > 0)
+  ) {
     const accepted = Array.isArray(correctAnswer.acceptedAnswers)
       ? correctAnswer.acceptedAnswers
       : [];
@@ -111,6 +136,62 @@ export function formatCountdown(totalSeconds: number): string {
     return `${pad(hrs)}:${pad(mins)}:${pad(secs)}`;
   }
   return `${pad(mins)}:${pad(secs)}`;
+}
+
+export type ExamSchedulePhase = 'locked_before_start' | 'open' | 'closed';
+
+/**
+ * Evaluates whether an exam is currently locked before its start time, open, or closed,
+ * anchored to server time via serverOffsetMs so local device clock edits cannot unlock an exam early.
+ */
+export function getExamScheduleState(
+  startTimeIso: string,
+  endTimeIso: string,
+  serverOffsetMs = 0,
+  currentClientNowMs: number = Date.now(),
+): {
+  phase: ExamSchedulePhase;
+  secondsUntilStart: number;
+  secondsUntilEnd: number;
+} {
+  const startMs = new Date(startTimeIso).getTime();
+  const endMs = new Date(endTimeIso).getTime();
+  const estimatedServerNowMs = currentClientNowMs + serverOffsetMs;
+
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
+    return { phase: 'closed', secondsUntilStart: 0, secondsUntilEnd: 0 };
+  }
+
+  if (estimatedServerNowMs < startMs) {
+    return {
+      phase: 'locked_before_start',
+      secondsUntilStart: Math.max(0, Math.ceil((startMs - estimatedServerNowMs) / 1000)),
+      secondsUntilEnd: Math.max(0, Math.ceil((endMs - estimatedServerNowMs) / 1000)),
+    };
+  }
+
+  if (estimatedServerNowMs < endMs) {
+    return {
+      phase: 'open',
+      secondsUntilStart: 0,
+      secondsUntilEnd: Math.max(0, Math.floor((endMs - estimatedServerNowMs) / 1000)),
+    };
+  }
+
+  return { phase: 'closed', secondsUntilStart: 0, secondsUntilEnd: 0 };
+}
+
+export function formatDurationUntil(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const days = Math.floor(safe / 86400);
+  const hrs = Math.floor((safe % 86400) / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (days > 0) {
+    return `${days}d ${pad(hrs)}h ${pad(mins)}m ${pad(secs)}s`;
+  }
+  return `${pad(hrs)}:${pad(mins)}:${pad(secs)}`;
 }
 
 export function getTimerWarningMilestone(

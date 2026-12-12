@@ -5,7 +5,10 @@ import {
   computeRemainingSeconds,
   evaluateObjectiveAnswer,
   formatCountdown,
+  formatDurationUntil,
+  getExamScheduleState,
   getTimerWarningMilestone,
+  isQuestionAutoGradable,
   validateTheoryUploadFile,
 } from '../lib/grading';
 
@@ -68,6 +71,22 @@ describe('Objective Auto-Grading Engine', () => {
         2,
       ),
     ).toEqual({ isCorrect: false, score: 0 });
+  });
+
+  it('distinguishes auto-gradable objective questions from manual theory', () => {
+    expect(isQuestionAutoGradable('mcq', { optionId: 'a' })).toBe(true);
+    expect(isQuestionAutoGradable('true_false', { optionId: 'true' })).toBe(true);
+    expect(isQuestionAutoGradable('fill_blank', { acceptedAnswers: ['ATP'] })).toBe(true);
+    expect(isQuestionAutoGradable('multi_select', { optionIds: ['a', 'b'] })).toBe(true);
+    expect(isQuestionAutoGradable('short_answer', { acceptedAnswers: ['ATP'] })).toBe(true);
+    expect(isQuestionAutoGradable('short_answer', { rubric: 'Explain clearly' })).toBe(false);
+    expect(isQuestionAutoGradable('theory', { rubric: '10 marks' })).toBe(false);
+  });
+
+  it('auto-grades short_answer when acceptedAnswers are provided', () => {
+    expect(
+      evaluateObjectiveAnswer('short_answer', { acceptedAnswers: ['ATP', 'Adenosine triphosphate'] }, { text: ' atp ' }, 3),
+    ).toEqual({ isCorrect: true, score: 3 });
   });
 });
 
@@ -159,5 +178,42 @@ describe('Theory Script File Validation & SEB Config', () => {
     expect(xml).toContain('<key>startURL</key>');
     expect(xml).toContain('Maths &amp; Physics Mock');
     expect(xml).toContain('<key>allowSwitchToApplications</key>');
+  });
+});
+
+describe('Exam Schedule Lock Until Start Time', () => {
+  it('locks exams before start time even if local clock is tampered forward', () => {
+    const serverNowMs = new Date('2026-12-12T08:00:00.000Z').getTime();
+    const tamperedClientNowMs = new Date('2026-12-12T11:00:00.000Z').getTime();
+    const serverOffsetMs = serverNowMs - tamperedClientNowMs; // -3 hours
+
+    const state = getExamScheduleState(
+      '2026-12-12T09:00:00.000Z',
+      '2026-12-12T12:00:00.000Z',
+      serverOffsetMs,
+      tamperedClientNowMs,
+    );
+
+    expect(state.phase).toBe('locked_before_start');
+    expect(state.secondsUntilStart).toBe(3600);
+    expect(formatDurationUntil(state.secondsUntilStart)).toBe('01:00:00');
+  });
+
+  it('unlocks when server time reaches start_time and closes at end_time', () => {
+    const openState = getExamScheduleState(
+      '2026-12-12T09:00:00.000Z',
+      '2026-12-12T12:00:00.000Z',
+      0,
+      new Date('2026-12-12T09:30:00.000Z').getTime(),
+    );
+    expect(openState.phase).toBe('open');
+
+    const closedState = getExamScheduleState(
+      '2026-12-12T09:00:00.000Z',
+      '2026-12-12T12:00:00.000Z',
+      0,
+      new Date('2026-12-12T12:00:00.000Z').getTime(),
+    );
+    expect(closedState.phase).toBe('closed');
   });
 });

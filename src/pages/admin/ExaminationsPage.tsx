@@ -11,7 +11,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import { buildSebConfigXml } from '../../lib/grading';
+import { buildSebConfigXml, isQuestionAutoGradable } from '../../lib/grading';
 import { supabase } from '../../lib/supabase';
 import type {
   ClassGroup,
@@ -53,6 +53,8 @@ export function ExaminationsPage() {
   const [builderExam, setBuilderExam] = useState<Exam | null>(null);
   const [assignedLinks, setAssignedLinks] = useState<ExamQuestionLink[]>([]);
   const [selectedAddIds, setSelectedAddIds] = useState<Set<string>>(new Set());
+  const [builderSearch, setBuilderSearch] = useState('');
+  const [builderSubjectFilter, setBuilderSubjectFilter] = useState('all');
 
   // Form fields
   const [title, setTitle] = useState('');
@@ -69,7 +71,7 @@ export function ExaminationsPage() {
   const [attemptsAllowed, setAttemptsAllowed] = useState('1');
   const [randomizeQuestions, setRandomizeQuestions] = useState(true);
   const [randomizeOptions, setRandomizeOptions] = useState(true);
-  const [resultPublication, setResultPublication] = useState<ResultPublicationMode>('manual');
+  const [resultPublication, setResultPublication] = useState<ResultPublicationMode>('immediate');
   const [status, setStatus] = useState<ExamStatus>('draft');
 
   // Strict Lockdown Security Settings
@@ -132,7 +134,7 @@ export function ExaminationsPage() {
     setAttemptsAllowed('1');
     setRandomizeQuestions(true);
     setRandomizeOptions(true);
-    setResultPublication('manual');
+    setResultPublication('immediate');
     setStatus('draft');
     setStrictModeEnabled(true);
     setMaxViolations('3');
@@ -257,6 +259,8 @@ export function ExaminationsPage() {
 
   const openQuestionBuilder = async (ex: Exam) => {
     setBuilderExam(ex);
+    setBuilderSearch('');
+    setBuilderSubjectFilter(ex.subject_id || 'all');
     const { data, error: err } = await supabase
       .from('exam_questions')
       .select('*, questions(*, subjects(id, code, name))')
@@ -350,33 +354,46 @@ export function ExaminationsPage() {
         />
       ) : (
         <div className="grid gap-4">
-          {exams.map((ex) => (
-            <div
-              key={ex.id}
-              className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
-            >
-              <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-lg font-bold text-slate-900">{ex.title}</h3>
-                    <Badge
-                      variant={
-                        ex.status === 'published'
-                          ? 'success'
-                          : ex.status === 'closed'
-                            ? 'danger'
-                            : 'warning'
-                      }
-                    >
-                      {ex.status.toUpperCase()}
-                    </Badge>
-                    {ex.strict_mode_enabled && (
-                      <Badge variant="navy">
-                        <Lock className="h-3 w-3" /> Lockdown ({ex.max_violations} max)
+          {exams.map((ex) => {
+            const nowMs = Date.now();
+            const startMs = new Date(ex.start_time).getTime();
+            const endMs = new Date(ex.end_time).getTime();
+            const isTimeLocked = ex.status === 'published' && nowMs < startMs;
+            const isLive = ex.status === 'published' && nowMs >= startMs && nowMs < endMs;
+
+            return (
+              <div
+                key={ex.id}
+                className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+              >
+                <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-lg font-bold text-slate-900">{ex.title}</h3>
+                      <Badge
+                        variant={
+                          ex.status === 'published'
+                            ? 'success'
+                            : ex.status === 'closed'
+                              ? 'danger'
+                              : 'warning'
+                        }
+                      >
+                        {ex.status.toUpperCase()}
                       </Badge>
-                    )}
-                    {ex.seb_enabled && <Badge variant="royal">SEB Required</Badge>}
-                  </div>
+                      {isTimeLocked && (
+                        <Badge variant="royal">
+                          <Lock className="h-3 w-3" /> Locked Until Exam Time
+                        </Badge>
+                      )}
+                      {isLive && <Badge variant="success">Unlocked &amp; Live</Badge>}
+                      {ex.strict_mode_enabled && (
+                        <Badge variant="navy">
+                          <Lock className="h-3 w-3" /> Lockdown ({ex.max_violations} max)
+                        </Badge>
+                      )}
+                      {ex.seb_enabled && <Badge variant="royal">SEB Required</Badge>}
+                    </div>
 
                   <p className="text-sm text-slate-600">{ex.description || 'No description.'}</p>
 
@@ -461,7 +478,8 @@ export function ExaminationsPage() {
                 </div>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -546,7 +564,7 @@ export function ExaminationsPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Start Date & Time</label>
+              <label className="block text-xs font-semibold text-slate-700">Start Date &amp; Time (Unlock Time)</label>
               <input
                 type="datetime-local"
                 required
@@ -554,6 +572,9 @@ export function ExaminationsPage() {
                 onChange={(e) => setStartTime(e.target.value)}
                 className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm"
               />
+              <p className="mt-1 text-[11px] text-slate-500">
+                Students stay locked out until this exact time (server clock enforced).
+              </p>
             </div>
 
             <div>
@@ -587,8 +608,8 @@ export function ExaminationsPage() {
                 onChange={(e) => setResultPublication(e.target.value as ResultPublicationMode)}
                 className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
               >
+                <option value="immediate">Immediate (Auto-publish objective exams; hold if theory included)</option>
                 <option value="manual">Manual Tutor Release</option>
-                <option value="immediate">Immediate (Auto-graded objective exams)</option>
                 <option value="scheduled">Scheduled Release</option>
               </select>
             </div>
@@ -775,50 +796,114 @@ export function ExaminationsPage() {
         subtitle={`Select questions from the Question Bank. Currently selected: ${selectedAddIds.size} (auto-updates total marks).`}
         maxWidthClass="max-w-3xl"
       >
-        <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
-          {allQuestions.length === 0 ? (
-            <p className="text-sm text-slate-500">
-              No questions available in Question Bank. Add questions first.
-            </p>
-          ) : (
-            allQuestions.map((q) => {
-              const checked = selectedAddIds.has(q.id);
-              const existingLink = assignedLinks.find((l) => l.question_id === q.id);
-              return (
-                <label
-                  key={q.id}
-                  className={`flex items-start gap-3 rounded-xl border p-3 cursor-pointer transition ${
-                    checked ? 'border-royal-600 bg-blue-50/40' : 'border-slate-200 hover:bg-slate-50'
-                  }`}
+        {(() => {
+          const filteredBuilderQuestions = allQuestions.filter((q) => {
+            if (builderSubjectFilter !== 'all' && q.subject_id !== builderSubjectFilter) return false;
+            const s = builderSearch.trim().toLowerCase();
+            if (s && !q.prompt.toLowerCase().includes(s)) return false;
+            return true;
+          });
+          return (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={builderSearch}
+                  onChange={(e) => setBuilderSearch(e.target.value)}
+                  placeholder="Filter questions..."
+                  className="flex-1 min-w-[180px] rounded-xl border border-slate-300 px-3 py-1.5 text-xs"
+                />
+                <select
+                  value={builderSubjectFilter}
+                  onChange={(e) => setBuilderSubjectFilter(e.target.value)}
+                  className="rounded-xl border border-slate-300 px-3 py-1.5 text-xs"
                 >
-                  <input
-                    type="checkbox"
-                    className="mt-1"
-                    checked={checked}
-                    onChange={(e) => {
-                      setSelectedAddIds((prev) => {
-                        const next = new Set(prev);
-                        if (e.target.checked) next.add(q.id);
-                        else next.delete(q.id);
-                        return next;
-                      });
-                    }}
-                  />
-                  <div className="flex-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2 mb-1">
-                      <Badge variant="navy">{q.question_type.replace('_', ' ')}</Badge>
-                      <Badge variant="royal">{q.subjects?.name ?? 'Subject'}</Badge>
-                      <span className="text-xs font-semibold text-slate-600">
-                        {existingLink?.marks_override ?? q.marks} marks
-                      </span>
-                    </div>
-                    <p className="text-sm text-slate-800 line-clamp-2">{q.prompt}</p>
-                  </div>
-                </label>
-              );
-            })
-          )}
-        </div>
+                  <option value="all">All Subjects</option>
+                  {subjects.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.code} — {s.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedAddIds((prev) => {
+                      const next = new Set(prev);
+                      for (const q of filteredBuilderQuestions) next.add(q.id);
+                      return next;
+                    });
+                  }}
+                  className="rounded-lg border border-royal-600/30 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-royal-600 hover:bg-blue-100"
+                >
+                  Select All ({filteredBuilderQuestions.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedAddIds((prev) => {
+                      const next = new Set(prev);
+                      for (const q of filteredBuilderQuestions) next.delete(q.id);
+                      return next;
+                    });
+                  }}
+                  className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                >
+                  Clear Shown
+                </button>
+              </div>
+
+              <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
+                {filteredBuilderQuestions.length === 0 ? (
+                  <p className="text-sm text-slate-500">
+                    No matching questions found in Question Bank.
+                  </p>
+                ) : (
+                  filteredBuilderQuestions.map((q) => {
+                    const checked = selectedAddIds.has(q.id);
+                    const existingLink = assignedLinks.find((l) => l.question_id === q.id);
+                    const autoGradable = isQuestionAutoGradable(q.question_type, q.correct_answer);
+                    return (
+                      <label
+                        key={q.id}
+                        className={`flex items-start gap-3 rounded-xl border p-3 cursor-pointer transition ${
+                          checked ? 'border-royal-600 bg-blue-50/40' : 'border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          className="mt-1"
+                          checked={checked}
+                          onChange={(e) => {
+                            setSelectedAddIds((prev) => {
+                              const next = new Set(prev);
+                              if (e.target.checked) next.add(q.id);
+                              else next.delete(q.id);
+                              return next;
+                            });
+                          }}
+                        />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 mb-1">
+                            <Badge variant="navy">{q.question_type.replace('_', ' ')}</Badge>
+                            <Badge variant={autoGradable ? 'success' : 'warning'}>
+                              {autoGradable ? 'Auto-Marked' : 'Theory (Manual)'}
+                            </Badge>
+                            <Badge variant="royal">{q.subjects?.name ?? 'Subject'}</Badge>
+                            <span className="text-xs font-semibold text-slate-600">
+                              {existingLink?.marks_override ?? q.marks} marks
+                            </span>
+                          </div>
+                          <p className="text-sm text-slate-800 line-clamp-2">{q.prompt}</p>
+                        </div>
+                      </label>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          );
+        })()}
         <div className="mt-5 flex justify-end gap-2">
           <button
             type="button"

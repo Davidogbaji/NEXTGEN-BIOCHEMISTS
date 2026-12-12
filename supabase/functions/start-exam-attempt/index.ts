@@ -88,6 +88,21 @@ Deno.serve(async (req) => {
       }
     }
 
+    // Strict server-side time-lock: never allow students into an exam before start_time
+    const startTime = new Date(exam.start_time);
+    const endTime = new Date(exam.end_time);
+    if (auth.role !== 'admin' && serverNow < startTime) {
+      throw new HttpError(
+        `This examination is locked until ${startTime.toISOString()}`,
+        403,
+        {
+          lockedUntilStart: true,
+          startTime: exam.start_time,
+          serverTime: serverNow.toISOString(),
+        },
+      );
+    }
+
     // Look for existing in_progress attempt for this exam
     const { data: activeAttempt } = await serviceClient
       .from('exam_attempts')
@@ -105,10 +120,12 @@ Deno.serve(async (req) => {
       if (exam.status !== 'published') {
         throw new HttpError('This examination is not currently published', 403);
       }
-      const startTime = new Date(exam.start_time);
-      const endTime = new Date(exam.end_time);
       if (serverNow < startTime) {
-        throw new HttpError('This examination has not started yet', 403);
+        throw new HttpError('This examination has not started yet', 403, {
+          lockedUntilStart: true,
+          startTime: exam.start_time,
+          serverTime: serverNow.toISOString(),
+        });
       }
       if (serverNow >= endTime) {
         throw new HttpError('This examination window has already closed', 403);

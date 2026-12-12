@@ -14,7 +14,7 @@ import type { Question, StudentAnswer, Submission } from '../../types/database';
 import { Badge } from '../../components/ui/Badge';
 import { sanitizeRichHtml } from '../../components/ui/RichTextEditor';
 import { EmptyState, ErrorBanner, LoadingSpinner } from '../../components/ui/StateViews';
-import { isObjectiveQuestionType } from '../../lib/grading';
+import { isQuestionAutoGradable } from '../../lib/grading';
 
 interface GradingQuestionRow {
   question: Question;
@@ -27,6 +27,7 @@ export function GradingPage() {
   const navigate = useNavigate();
 
   const [queue, setQueue] = useState<Submission[]>([]);
+  const [queueFilter, setQueueFilter] = useState<'pending' | 'graded' | 'all'>('all');
   const [selectedSub, setSelectedSub] = useState<Submission | null>(null);
   const [items, setItems] = useState<GradingQuestionRow[]>([]);
   const [scores, setScores] = useState<Record<string, string>>({});
@@ -98,7 +99,7 @@ export function GradingPage() {
         const maxMarks = Number(link.marks_override ?? q.marks ?? 1);
         const answer = ansMap.get(q.id) ?? null;
 
-        if (!isObjectiveQuestionType(q.question_type)) {
+        if (!isQuestionAutoGradable(q.question_type, q.correct_answer)) {
           initialScores[q.id] = String(answer?.manual_score ?? 0);
           initialFeedbacks[q.id] = answer?.tutor_feedback ?? '';
         }
@@ -142,7 +143,9 @@ export function GradingPage() {
     setError(null);
     setSuccessMsg(null);
     try {
-      const manualItems = items.filter((r) => !isObjectiveQuestionType(r.question.question_type));
+      const manualItems = items.filter(
+        (r) => !isQuestionAutoGradable(r.question.question_type, r.question.correct_answer),
+      );
       const payloadGrades = manualItems.map((r) => {
         const val = Number(scores[r.question.id] ?? 0);
         if (!Number.isFinite(val) || val < 0 || val > r.maxMarks) {
@@ -182,26 +185,56 @@ export function GradingPage() {
 
   // List view when no attemptId selected
   if (!attemptId || !selectedSub) {
+    const filteredQueue = queue.filter((sub) => {
+      if (queueFilter === 'pending') return sub.grading_status !== 'graded';
+      if (queueFilter === 'graded') return sub.grading_status === 'graded';
+      return true;
+    });
+
     return (
       <div className="space-y-6">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">Manual Grading Queue</h1>
-          <p className="text-sm text-slate-500">
-            Review subjective and theory responses, preview uploaded scripts, award marks, and publish results.
-          </p>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h1 className="text-2xl font-bold text-slate-900">Grading Queue</h1>
+            <p className="text-sm text-slate-500">
+              Objective questions are auto-marked on submission. Review and mark theory responses here.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {(
+              [
+                ['all', `All (${queue.length})`],
+                ['pending', `Needs Theory Marking (${queue.filter((s) => s.grading_status !== 'graded').length})`],
+                ['graded', `Auto-Graded / Final (${queue.filter((s) => s.grading_status === 'graded').length})`],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setQueueFilter(key)}
+                className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                  queueFilter === key
+                    ? 'bg-navy-900 text-white'
+                    : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
 
         {error && <ErrorBanner message={error} onRetry={loadQueue} />}
 
-        {queue.length === 0 ? (
+        {filteredQueue.length === 0 ? (
           <EmptyState
             icon={<ClipboardCheck className="h-6 w-6" />}
-            title="No submissions to grade"
-            description="Once students submit examinations, they will appear here for review and grading."
+            title="No submissions in this view"
+            description="Once students submit examinations, objective questions are auto-marked and theory submissions appear here for review."
           />
         ) : (
           <div className="grid gap-4">
-            {queue.map((sub) => (
+            {filteredQueue.map((sub) => (
               <div
                 key={sub.id}
                 className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
@@ -220,11 +253,16 @@ export function GradingPage() {
                             : 'warning'
                       }
                     >
-                      {sub.grading_status.replace('_', ' ')}
+                      {sub.grading_status === 'graded'
+                        ? 'Graded'
+                        : sub.grading_status === 'in_review'
+                          ? 'In Review'
+                          : 'Needs Theory Marking'}
                     </Badge>
                   </div>
                   <p className="text-sm text-slate-600 mt-1">
-                    {sub.exams?.title} • Objective: {sub.objective_score} • Manual: {sub.manual_score} • Total:{' '}
+                    {sub.exams?.title} • Objective (Auto): <strong>{sub.objective_score}</strong> • Theory (Manual):{' '}
+                    <strong>{sub.manual_score}</strong> • Total:{' '}
                     <strong>{sub.total_score}</strong> / {sub.exams?.total_marks}
                   </p>
                 </div>
@@ -233,7 +271,7 @@ export function GradingPage() {
                   className="inline-flex items-center gap-2 rounded-xl bg-navy-900 px-4 py-2 text-sm font-semibold text-white hover:bg-navy-800"
                 >
                   <ClipboardCheck className="h-4 w-4" />
-                  {sub.grading_status === 'graded' ? 'Edit Grade' : 'Grade Submission'}
+                  {sub.grading_status === 'graded' ? 'View / Edit Grade' : 'Mark Theory'}
                 </Link>
               </div>
             ))}
@@ -301,11 +339,61 @@ export function GradingPage() {
         </div>
       )}
 
+      <div className="grid gap-3 sm:grid-cols-3">
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4">
+          <p className="text-xs font-bold uppercase text-emerald-700">Objective (Auto-Marked)</p>
+          <p className="mt-1 text-xl font-extrabold text-emerald-900">
+            {selectedSub.objective_score} marks
+          </p>
+          <p className="text-xs text-emerald-700">Marked automatically on submission</p>
+        </div>
+        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4">
+          <p className="text-xs font-bold uppercase text-amber-800">Theory (Manual)</p>
+          <p className="mt-1 text-xl font-extrabold text-amber-950">
+            {selectedSub.manual_score} marks
+          </p>
+          <p className="text-xs text-amber-800">
+            {items.filter((r) => !isQuestionAutoGradable(r.question.question_type, r.question.correct_answer)).length}{' '}
+            theory question(s)
+          </p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <p className="text-xs font-bold uppercase text-slate-500">Total Score</p>
+          <p className="mt-1 text-xl font-extrabold text-slate-900">
+            {selectedSub.total_score} / {selectedSub.exams?.total_marks ?? 0}
+          </p>
+          <p className="text-xs text-slate-500">Status: {selectedSub.grading_status.replace('_', ' ')}</p>
+        </div>
+      </div>
+
       <div className="space-y-4">
         {items.map((row, idx) => {
-          const isObjective = isObjectiveQuestionType(row.question.question_type);
+          const isObjective = isQuestionAutoGradable(
+            row.question.question_type,
+            row.question.correct_answer,
+          );
           const ans = row.answer;
           const fileUrl = signedUrls[row.question.id];
+
+          const resolveOptionLabel = (id?: string) => {
+            if (!id) return null;
+            const found = row.question.options?.find((o) => o.id === id);
+            return found ? `${found.id.toUpperCase()}. ${found.text}` : id;
+          };
+
+          const correctKeyDisplay = (() => {
+            if (row.question.question_type === 'mcq' || row.question.question_type === 'true_false') {
+              return resolveOptionLabel(row.question.correct_answer?.optionId) ?? '—';
+            }
+            if (row.question.question_type === 'multi_select') {
+              const ids = row.question.correct_answer?.optionIds ?? [];
+              return ids.map((id) => resolveOptionLabel(id) ?? id).join(', ') || '—';
+            }
+            if (row.question.correct_answer?.acceptedAnswers?.length) {
+              return row.question.correct_answer.acceptedAnswers.join(' | ');
+            }
+            return '—';
+          })();
 
           return (
             <div
@@ -323,10 +411,10 @@ export function GradingPage() {
 
                 {isObjective ? (
                   <Badge variant={ans?.is_objective_correct ? 'success' : 'danger'}>
-                    Auto-Graded: {ans?.objective_score ?? 0} / {row.maxMarks}
+                    Auto-Marked: {ans?.objective_score ?? 0} / {row.maxMarks}
                   </Badge>
                 ) : (
-                  <Badge variant="warning">Manual Grading Required</Badge>
+                  <Badge variant="warning">Manual Marking Required (Theory)</Badge>
                 )}
               </div>
 
@@ -341,15 +429,23 @@ export function GradingPage() {
                 </p>
 
                 {isObjective ? (
-                  <p className="text-sm text-slate-800">
-                    {ans?.answer_json?.optionId
-                      ? `Selected option: ${ans.answer_json.optionId}`
-                      : ans?.answer_json?.optionIds?.length
-                        ? `Selected options: ${ans.answer_json.optionIds.join(', ')}`
-                        : ans?.answer_json?.text
-                          ? ans.answer_json.text
-                          : 'No answer submitted'}
-                  </p>
+                  <div className="space-y-1.5 text-sm">
+                    <p className="text-slate-800">
+                      <strong>Student Answer:</strong>{' '}
+                      {ans?.answer_json?.optionId
+                        ? resolveOptionLabel(ans.answer_json.optionId)
+                        : ans?.answer_json?.optionIds?.length
+                          ? ans.answer_json.optionIds
+                              .map((id) => resolveOptionLabel(id) ?? id)
+                              .join(', ')
+                          : ans?.answer_json?.text
+                            ? ans.answer_json.text
+                            : 'No answer submitted'}
+                    </p>
+                    <p className="text-emerald-800">
+                      <strong>Correct Answer Key:</strong> {correctKeyDisplay}
+                    </p>
+                  </div>
                 ) : (
                   <>
                     {ans?.theory_html ? (
