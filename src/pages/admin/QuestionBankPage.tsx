@@ -738,7 +738,7 @@ export function QuestionBankPage() {
                     checked={allowFileUpload}
                     onChange={(e) => setAllowFileUpload(e.target.checked)}
                   />
-                  Allow students to upload PDF / DOC / DOCX scripts for this theory question
+                  Allow students to upload PDF, Word (DOC/DOCX), or multiple image files for this theory question
                 </label>
               )}
             </div>

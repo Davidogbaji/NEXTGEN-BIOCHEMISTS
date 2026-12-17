@@ -9,9 +9,11 @@ import {
   CloudCheck,
   FileText,
   Flag,
+  Image as ImageIcon,
   Loader2,
   Lock,
   Maximize2,
+  Plus,
   Send,
   ShieldAlert,
   Trash2,
@@ -20,9 +22,12 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { useExamLockdown } from '../../hooks/useExamLockdown';
 import {
+  MAX_THEORY_FILES_PER_QUESTION,
   computeRemainingSeconds,
   formatCountdown,
   getTimerWarningMilestone,
+  getUploadedFilesFromAnswer,
+  isTheoryImageFile,
   validateTheoryUploadFile,
 } from '../../lib/grading';
 import { invokeEdgeFunction, supabase } from '../../lib/supabase';
@@ -32,6 +37,7 @@ import type {
   StudentAnswer,
   StudentQuestionDTO,
   Submission,
+  UploadedTheoryFile,
   ViolationType,
 } from '../../types/database';
 import { Badge } from '../../components/ui/Badge';
@@ -62,11 +68,25 @@ interface BootstrapPayload {
   answers: StudentAnswer[];
 }
 
+function buildTheoryStoragePath(
+  ownerId: string,
+  attemptId: string,
+  questionId: string,
+  fileName: string,
+): string {
+  const uniqueId =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().slice(0, 8)
+      : Math.random().toString(36).slice(2, 10);
+  const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+  return `${ownerId}/${attemptId}/${questionId}/${Date.now()}-${uniqueId}-${safeName}`;
+}
+
 export function ExamEnginePage() {
   const { attemptId } = useParams<{ attemptId: string }>();
   const location = useLocation();
   const navigate = useNavigate();
-  const { profile } = useAuth();
+  const { user, profile } = useAuth();
 
   const [data, setData] = useState<BootstrapPayload | null>(
     (location.state as { bootstrapData?: BootstrapPayload } | null)?.bootstrapData ?? null,
@@ -89,6 +109,8 @@ export function ExamEnginePage() {
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [uploadingFile, setUploadingFile] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [filePreviewUrls, setFilePreviewUrls] = useState<Record<string, string>>({});
+  const objectUrlsRef = useRef<Set<string>>(new Set());
 
   // Submission & lockdown states
   const [submitModalOpen, setSubmitModalOpen] = useState(false);
@@ -117,6 +139,16 @@ export function ExamEnginePage() {
   useEffect(() => {
     answersRef.current = answersMap;
   }, [answersMap]);
+
+  useEffect(() => {
+    const urls = objectUrlsRef.current;
+    return () => {
+      for (const url of urls) {
+        URL.revokeObjectURL(url);
+      }
+      urls.clear();
+    };
+  }, []);
 
   const hydrateFromPayload = useCallback((payload: BootstrapPayload) => {
     setData(payload);
@@ -149,6 +181,37 @@ export function ExamEnginePage() {
     }
 
     setAnswersMap(map);
+    answersRef.current = map;
+
+    // Fetch signed preview URLs for any previously uploaded images when resuming an attempt
+    const imagePathsToSign: string[] = [];
+    for (const ans of Object.values(map)) {
+      for (const f of getUploadedFilesFromAnswer(ans)) {
+        if (isTheoryImageFile(f)) {
+          imagePathsToSign.push(f.path);
+        }
+      }
+    }
+    if (imagePathsToSign.length > 0) {
+      Promise.allSettled(
+        imagePathsToSign.map(async (path) => {
+          const { data: signed } = await supabase.storage
+            .from('theory-scripts')
+            .createSignedUrl(path, 3600);
+          return signed?.signedUrl ? ([path, signed.signedUrl] as const) : null;
+        }),
+      ).then((results) => {
+        const nextPreviews: Record<string, string> = {};
+        for (const r of results) {
+          if (r.status === 'fulfilled' && r.value) {
+            nextPreviews[r.value[0]] = r.value[1];
+          }
+        }
+        if (Object.keys(nextPreviews).length > 0) {
+          setFilePreviewUrls((prev) => ({ ...nextPreviews, ...prev }));
+        }
+      });
+    }
 
     if (payload.attempt.status !== 'in_progress') {
       setSubmittedNotice('This examination attempt has already been submitted and locked.');
@@ -186,10 +249,12 @@ export function ExamEnginePage() {
   }, [data]);
 
   const persistAnswerToServer = useCallback(
-    async (questionId: string, answer: StudentAnswer) => {
-      if (!data || data.attempt.status !== 'in_progress') return;
+    async (questionId: string, answer: StudentAnswer): Promise<boolean> => {
+      if (!data || data.attempt.status !== 'in_progress') return false;
       setSaveStatus('saving');
       try {
+        const files = getUploadedFilesFromAnswer(answer);
+        const primaryFile = files[0] ?? null;
         const res = await invokeEdgeFunction<{ serverTime: string; saved: StudentAnswer }>(
           'save-answer',
           {
@@ -197,20 +262,22 @@ export function ExamEnginePage() {
             questionId,
             answerJson: answer.answer_json,
             theoryHtml: answer.theory_html,
-            uploadedFile: answer.uploaded_file_path
+            uploadedFile: primaryFile
               ? {
-                  path: answer.uploaded_file_path,
-                  name: answer.uploaded_file_name,
-                  mime: answer.uploaded_file_mime,
-                  size: answer.uploaded_file_size,
+                  path: primaryFile.path,
+                  name: primaryFile.name,
+                  mime: primaryFile.mime,
+                  size: primaryFile.size,
                 }
               : null,
           },
         );
         setSaveStatus('saved');
         setLastSavedAt(new Date(res.serverTime).toLocaleTimeString());
+        return true;
       } catch {
         setSaveStatus('error');
+        return false;
       }
     },
     [data],
@@ -341,7 +408,7 @@ export function ExamEnginePage() {
     [data, currentIndex, persistAnswerToServer, submittedNotice],
   );
 
-  const { requestFullscreen } = useExamLockdown({
+  const { requestFullscreen, beginFilePicker, endFilePicker } = useExamLockdown({
     enabled: Boolean(
       data &&
         data.exam.strict_mode_enabled &&
@@ -359,105 +426,207 @@ export function ExamEnginePage() {
     questionId: string,
     updater: (prev: StudentAnswer) => StudentAnswer,
     immediate = false,
-  ) => {
-    if (!data || data.attempt.status !== 'in_progress' || submittedNotice) return;
+  ): Promise<boolean> => {
+    if (!data || data.attempt.status !== 'in_progress' || submittedNotice) {
+      return Promise.resolve(false);
+    }
 
-    setAnswersMap((prev) => {
-      const base: StudentAnswer = prev[questionId] ?? {
-        question_id: questionId,
-        answer_json: {},
-        theory_html: null,
-        uploaded_file_path: null,
-        uploaded_file_name: null,
-        uploaded_file_mime: null,
-        uploaded_file_size: null,
-        saved_at: new Date().toISOString(),
-      };
-      const updated = { ...updater(base), saved_at: new Date().toISOString() };
-      const nextMap = { ...prev, [questionId]: updated };
+    const base: StudentAnswer = answersRef.current[questionId] ?? {
+      question_id: questionId,
+      answer_json: {},
+      theory_html: null,
+      uploaded_file_path: null,
+      uploaded_file_name: null,
+      uploaded_file_mime: null,
+      uploaded_file_size: null,
+      saved_at: new Date().toISOString(),
+    };
+    const updated = { ...updater(base), saved_at: new Date().toISOString() };
+    const nextMap = { ...answersRef.current, [questionId]: updated };
+    answersRef.current = nextMap;
+    setAnswersMap(nextMap);
 
-      try {
-        localStorage.setItem(`exampro_draft_${data.attempt.id}`, JSON.stringify(nextMap));
-      } catch {
-        // Ignore storage quota errors
-      }
+    try {
+      localStorage.setItem(`exampro_draft_${data.attempt.id}`, JSON.stringify(nextMap));
+    } catch {
+      // Ignore storage quota errors
+    }
 
-      if (saveDebounceRef.current) {
-        window.clearTimeout(saveDebounceRef.current);
-      }
+    if (saveDebounceRef.current) {
+      window.clearTimeout(saveDebounceRef.current);
+      saveDebounceRef.current = null;
+    }
 
-      if (immediate) {
-        persistAnswerToServer(questionId, updated);
-      } else {
-        setSaveStatus('saving');
-        saveDebounceRef.current = window.setTimeout(() => {
-          persistAnswerToServer(questionId, updated);
-        }, 700);
-      }
+    if (immediate) {
+      return persistAnswerToServer(questionId, updated);
+    }
 
-      return nextMap;
-    });
+    setSaveStatus('saving');
+    saveDebounceRef.current = window.setTimeout(() => {
+      persistAnswerToServer(questionId, updated);
+    }, 700);
+    return Promise.resolve(true);
   };
 
-  const handleTheoryFileUpload = async (questionId: string, file: File) => {
-    if (!data || !profile) return;
-    setUploadError(null);
+  const handleTheoryFilesUpload = async (questionId: string, fileList: FileList | File[] | null) => {
+    if (!data || !fileList) return;
+    const selectedFiles = Array.from(fileList);
+    if (selectedFiles.length === 0) {
+      endFilePicker(800);
+      return;
+    }
 
-    const validation = validateTheoryUploadFile(file);
-    if (!validation.valid) {
-      setUploadError(validation.error ?? 'Invalid file.');
+    setUploadError(null);
+    const existingFiles = getUploadedFilesFromAnswer(answersRef.current[questionId]);
+    const remainingSlots = MAX_THEORY_FILES_PER_QUESTION - existingFiles.length;
+
+    if (remainingSlots <= 0) {
+      setUploadError(
+        `Maximum of ${MAX_THEORY_FILES_PER_QUESTION} files/images reached for this question. Remove a file before adding another.`,
+      );
+      endFilePicker(800);
+      return;
+    }
+
+    const filesToProcess = selectedFiles.slice(0, remainingSlots);
+    const skippedForLimit = selectedFiles.length - filesToProcess.length;
+    const validEntries: { file: File; resolvedMime: string }[] = [];
+    const validationErrors: string[] = [];
+
+    if (skippedForLimit > 0) {
+      validationErrors.push(
+        `Only ${remainingSlots} more file(s) could be added (max ${MAX_THEORY_FILES_PER_QUESTION} per question).`,
+      );
+    }
+
+    for (const file of filesToProcess) {
+      const validation = validateTheoryUploadFile(file);
+      if (!validation.valid || !validation.resolvedMime) {
+        validationErrors.push(`${file.name}: ${validation.error ?? 'Invalid file.'}`);
+      } else {
+        validEntries.push({ file, resolvedMime: validation.resolvedMime });
+      }
+    }
+
+    if (validEntries.length === 0) {
+      setUploadError(validationErrors.join(' '));
+      endFilePicker(800);
       return;
     }
 
     setUploadingFile(true);
-    try {
-      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const path = `${profile.id}/${data.attempt.id}/${questionId}/${Date.now()}-${safeName}`;
+    const ownerId = user?.id ?? profile?.id ?? data.attempt.student_id;
+    const newlyUploaded: UploadedTheoryFile[] = [];
+    const failedUploads: string[] = [...validationErrors];
+    const newPreviews: Record<string, string> = {};
 
-      // Remove previous uploaded file if replacing
-      const oldPath = answersMap[questionId]?.uploaded_file_path;
-      if (oldPath) {
-        await supabase.storage.from('theory-scripts').remove([oldPath]);
+    try {
+      for (const { file, resolvedMime } of validEntries) {
+        const path = buildTheoryStoragePath(ownerId, data.attempt.id, questionId, file.name);
+
+        const { error: upErr } = await supabase.storage
+          .from('theory-scripts')
+          .upload(path, file, { contentType: resolvedMime, upsert: false });
+
+        if (upErr) {
+          failedUploads.push(`${file.name}: ${upErr.message}`);
+          continue;
+        }
+
+        if (isTheoryImageFile({ name: file.name, mime: resolvedMime }) && typeof URL.createObjectURL === 'function') {
+          const objUrl = URL.createObjectURL(file);
+          objectUrlsRef.current.add(objUrl);
+          newPreviews[path] = objUrl;
+        }
+
+        newlyUploaded.push({
+          path,
+          name: file.name,
+          mime: resolvedMime,
+          size: file.size,
+          uploaded_at: new Date().toISOString(),
+        });
       }
 
-      const { error: upErr } = await supabase.storage
-        .from('theory-scripts')
-        .upload(path, file, { contentType: file.type, upsert: true });
+      if (Object.keys(newPreviews).length > 0) {
+        setFilePreviewUrls((prev) => ({ ...prev, ...newPreviews }));
+      }
 
-      if (upErr) throw upErr;
+      if (newlyUploaded.length > 0) {
+        const savedOk = await updateAnswer(
+          questionId,
+          (prev) => {
+            const current = getUploadedFilesFromAnswer(prev);
+            const nextFiles = [...current, ...newlyUploaded];
+            const primary = nextFiles[0] ?? null;
+            return {
+              ...prev,
+              answer_json: {
+                ...prev.answer_json,
+                uploadedFiles: nextFiles,
+              },
+              uploaded_file_path: primary?.path ?? null,
+              uploaded_file_name: primary?.name ?? null,
+              uploaded_file_mime: primary?.mime ?? null,
+              uploaded_file_size: primary?.size ?? null,
+            };
+          },
+          true,
+        );
 
-      updateAnswer(
-        questionId,
-        (prev) => ({
-          ...prev,
-          uploaded_file_path: path,
-          uploaded_file_name: file.name,
-          uploaded_file_mime: file.type,
-          uploaded_file_size: file.size,
-        }),
-        true,
-      );
+        if (!savedOk) {
+          failedUploads.push(
+            'Files were uploaded to storage, but saving the answer record failed. Please check your connection and try again.',
+          );
+        }
+      }
+
+      if (failedUploads.length > 0) {
+        setUploadError(failedUploads.join(' '));
+      }
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'File upload failed.');
     } finally {
       setUploadingFile(false);
+      endFilePicker(1000);
     }
   };
 
-  const handleRemoveTheoryFile = async (questionId: string) => {
-    const oldPath = answersMap[questionId]?.uploaded_file_path;
-    if (oldPath) {
-      await supabase.storage.from('theory-scripts').remove([oldPath]);
-    }
-    updateAnswer(
+  const handleRemoveTheoryFile = async (questionId: string, filePath: string) => {
+    setUploadError(null);
+    await supabase.storage
+      .from('theory-scripts')
+      .remove([filePath])
+      .catch(() => {});
+
+    setFilePreviewUrls((prev) => {
+      const existingUrl = prev[filePath];
+      if (existingUrl && existingUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(existingUrl);
+        objectUrlsRef.current.delete(existingUrl);
+      }
+      const next = { ...prev };
+      delete next[filePath];
+      return next;
+    });
+
+    await updateAnswer(
       questionId,
-      (prev) => ({
-        ...prev,
-        uploaded_file_path: null,
-        uploaded_file_name: null,
-        uploaded_file_mime: null,
-        uploaded_file_size: null,
-      }),
+      (prev) => {
+        const nextFiles = getUploadedFilesFromAnswer(prev).filter((f) => f.path !== filePath);
+        const primary = nextFiles[0] ?? null;
+        return {
+          ...prev,
+          answer_json: {
+            ...prev.answer_json,
+            uploadedFiles: nextFiles,
+          },
+          uploaded_file_path: primary?.path ?? null,
+          uploaded_file_name: primary?.name ?? null,
+          uploaded_file_mime: primary?.mime ?? null,
+          uploaded_file_size: primary?.size ?? null,
+        };
+      },
       true,
     );
   };
@@ -466,7 +635,7 @@ export function ExamEnginePage() {
     (q: StudentQuestionDTO): boolean => {
       const a = answersMap[q.question_id];
       if (!a) return false;
-      if (a.uploaded_file_path) return true;
+      if (getUploadedFilesFromAnswer(a).length > 0) return true;
       if (a.theory_html && a.theory_html.replace(/<[^>]+>/g, '').trim().length > 0) return true;
       if (a.answer_json?.optionId) return true;
       if (a.answer_json?.optionIds && a.answer_json.optionIds.length > 0) return true;
@@ -853,87 +1022,141 @@ export function ExamEnginePage() {
                     />
                   </div>
 
-                  {currentQ.allow_file_upload && (
-                    <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <p className="text-xs font-bold uppercase text-slate-700">
-                            Method 2: Upload Written Script (PDF, DOC, DOCX — Max 10 MB)
-                          </p>
-                          <p className="text-xs text-slate-500">
-                            You may upload or replace your script at any time before submitting.
-                          </p>
-                        </div>
-                      </div>
+                  {currentQ.allow_file_upload && (() => {
+                    const uploadedFiles = getUploadedFilesFromAnswer(currentAnswer);
+                    const canAddMore = uploadedFiles.length < MAX_THEORY_FILES_PER_QUESTION;
 
-                      {uploadError && (
-                        <p className="text-xs font-semibold text-red-600">{uploadError}</p>
-                      )}
-
-                      {currentAnswer?.uploaded_file_name ? (
-                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-white px-4 py-3">
-                          <div className="flex items-center gap-2.5 text-sm">
-                            <FileText className="h-5 w-5 text-royal-600" />
-                            <div>
-                              <p className="font-semibold text-slate-900">
-                                {currentAnswer.uploaded_file_name}
-                              </p>
-                              <p className="text-xs text-slate-500">
-                                {currentAnswer.uploaded_file_size
-                                  ? `${(currentAnswer.uploaded_file_size / 1024).toFixed(1)} KB`
-                                  : 'Uploaded'}
-                              </p>
-                            </div>
+                    return (
+                      <div
+                        className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 space-y-3"
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          if (uploadingFile) return;
+                          if (e.dataTransfer.files?.length) {
+                            handleTheoryFilesUpload(currentQ.question_id, e.dataTransfer.files);
+                          }
+                        }}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <p className="text-xs font-bold uppercase text-slate-700">
+                              Method 2: Upload Written Scripts or Images (PDF, DOC, DOCX, JPG, PNG — Max 10 MB/file)
+                            </p>
+                            <p className="text-xs text-slate-500">
+                              You can upload documents or multiple images (up to {MAX_THEORY_FILES_PER_QUESTION} files). Opening the file picker will not trigger an exam violation.
+                            </p>
                           </div>
-                          <div className="flex items-center gap-2">
-                            <label className="cursor-pointer rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
-                              Replace
-                              <input
-                                type="file"
-                                accept=".pdf,.doc,.docx"
-                                className="hidden"
-                                onChange={(e) => {
-                                  const f = e.target.files?.[0];
-                                  if (f) handleTheoryFileUpload(currentQ.question_id, f);
-                                }}
-                              />
-                            </label>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveTheoryFile(currentQ.question_id)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" /> Remove
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-royal-600 hover:bg-blue-50/40">
-                          {uploadingFile ? (
-                            <>
-                              <Loader2 className="h-4 w-4 animate-spin" />
-                              Uploading Script...
-                            </>
-                          ) : (
-                            <>
-                              <Upload className="h-4 w-4" />
-                              Choose PDF, DOC, or DOCX File
-                            </>
+                          {uploadedFiles.length > 0 && (
+                            <Badge variant="royal">
+                              {uploadedFiles.length} / {MAX_THEORY_FILES_PER_QUESTION} attached
+                            </Badge>
                           )}
-                          <input
-                            type="file"
-                            accept=".pdf,.doc,.docx"
-                            disabled={uploadingFile}
-                            className="hidden"
-                            onChange={(e) => {
-                              const f = e.target.files?.[0];
-                              if (f) handleTheoryFileUpload(currentQ.question_id, f);
-                            }}
-                          />
-                        </label>
-                      )}
-                    </div>
-                  )}
+                        </div>
+
+                        {uploadError && (
+                          <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">
+                            {uploadError}
+                          </div>
+                        )}
+
+                        {uploadedFiles.length > 0 && (
+                          <div className="grid gap-2.5 sm:grid-cols-2">
+                            {uploadedFiles.map((fileItem, idx) => {
+                              const isImg = isTheoryImageFile(fileItem);
+                              const previewUrl = filePreviewUrls[fileItem.path];
+                              return (
+                                <div
+                                  key={fileItem.path}
+                                  className="flex items-center justify-between gap-3 rounded-xl border border-blue-200 bg-white p-3"
+                                >
+                                  <div className="flex min-w-0 items-center gap-3">
+                                    {isImg && previewUrl ? (
+                                      <img
+                                        src={previewUrl}
+                                        alt={fileItem.name}
+                                        className="h-12 w-12 shrink-0 rounded-lg border border-slate-200 object-cover"
+                                      />
+                                    ) : isImg ? (
+                                      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-royal-600">
+                                        <ImageIcon className="h-5 w-5" />
+                                      </div>
+                                    ) : (
+                                      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-royal-600">
+                                        <FileText className="h-5 w-5" />
+                                      </div>
+                                    )}
+                                    <div className="min-w-0">
+                                      <p className="truncate text-sm font-semibold text-slate-900">
+                                        {idx + 1}. {fileItem.name}
+                                      </p>
+                                      <p className="text-xs text-slate-500">
+                                        {isImg ? 'Image' : 'Document'} •{' '}
+                                        {fileItem.size ? `${(fileItem.size / 1024).toFixed(1)} KB` : 'Uploaded'}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveTheoryFile(currentQ.question_id, fileItem.path)}
+                                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50"
+                                    aria-label={`Remove ${fileItem.name}`}
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                    <span className="hidden sm:inline">Remove</span>
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {canAddMore && (
+                          <label
+                            onPointerDown={beginFilePicker}
+                            onClick={beginFilePicker}
+                            className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-royal-600 hover:bg-blue-50/40"
+                          >
+                            {uploadingFile ? (
+                              <>
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                                Uploading File(s)...
+                              </>
+                            ) : uploadedFiles.length > 0 ? (
+                              <>
+                                <Plus className="h-4 w-4" />
+                                Add More Files or Images ({uploadedFiles.length}/{MAX_THEORY_FILES_PER_QUESTION})
+                              </>
+                            ) : (
+                              <>
+                                <Upload className="h-4 w-4" />
+                                Choose PDF, Word, or Images (Multiple Allowed)
+                              </>
+                            )}
+                            <input
+                              type="file"
+                              multiple
+                              accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp,.gif,.heic,.heif,.bmp,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/*"
+                              disabled={uploadingFile}
+                              className="sr-only"
+                              onClick={beginFilePicker}
+                              onChange={(e) => {
+                                const selected = e.target.files;
+                                if (selected && selected.length > 0) {
+                                  handleTheoryFilesUpload(currentQ.question_id, selected);
+                                } else {
+                                  endFilePicker(800);
+                                }
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
             </div>

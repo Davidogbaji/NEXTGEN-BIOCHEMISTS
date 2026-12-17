@@ -2,7 +2,9 @@ import type {
   CorrectAnswerPayload,
   GradeBand,
   QuestionType,
+  StudentAnswer,
   StudentAnswerJson,
+  UploadedTheoryFile,
 } from '../types/database';
 
 export const DEFAULT_GRADING_SCALE: GradeBand[] = [
@@ -210,32 +212,109 @@ export function getTimerWarningMilestone(
   return null;
 }
 
-export const ALLOWED_THEORY_EXTENSIONS = ['.pdf', '.doc', '.docx'] as const;
-export const ALLOWED_THEORY_MIMES = new Set([
-  'application/pdf',
-  'application/msword',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+export const ALLOWED_THEORY_DOCUMENT_EXTENSIONS = ['.pdf', '.doc', '.docx'] as const;
+export const ALLOWED_THEORY_IMAGE_EXTENSIONS = [
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.gif',
+  '.heic',
+  '.heif',
+  '.bmp',
+] as const;
+export const ALLOWED_THEORY_EXTENSIONS = [
+  ...ALLOWED_THEORY_DOCUMENT_EXTENSIONS,
+  ...ALLOWED_THEORY_IMAGE_EXTENSIONS,
+] as const;
+
+export const THEORY_EXTENSION_MIME_MAP: Record<string, string> = {
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.heic': 'image/heic',
+  '.heif': 'image/heif',
+  '.bmp': 'image/bmp',
+};
+
+const THEORY_MIME_ALIASES: Record<string, string> = {
+  'application/x-pdf': 'application/pdf',
+  'application/acrobat': 'application/pdf',
+  'image/jpg': 'image/jpeg',
+  'image/pjpeg': 'image/jpeg',
+  'image/x-png': 'image/png',
+};
+
+const GENERIC_BINARY_MIMES = new Set([
+  '',
+  'application/octet-stream',
+  'binary/octet-stream',
 ]);
-export const MAX_THEORY_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
+
+export const ALLOWED_THEORY_MIMES = new Set(Object.values(THEORY_EXTENSION_MIME_MAP));
+export const MAX_THEORY_FILE_BYTES = 10 * 1024 * 1024; // 10 MB per file
+export const MAX_THEORY_FILES_PER_QUESTION = 10;
+
+function getFileExtension(filename: string): string {
+  const lower = filename.trim().toLowerCase();
+  const dotIdx = lower.lastIndexOf('.');
+  return dotIdx >= 0 ? lower.slice(dotIdx) : '';
+}
+
+/**
+ * Resolves the canonical MIME type for an uploaded document or image, falling back
+ * to the file extension when the browser reports an empty or generic binary MIME.
+ */
+export function resolveTheoryUploadMime(file: { name: string; type?: string | null }): string {
+  const rawType = (file.type ?? '').trim().toLowerCase();
+  const ext = getFileExtension(file.name);
+  const extMime = THEORY_EXTENSION_MIME_MAP[ext] ?? '';
+
+  if (GENERIC_BINARY_MIMES.has(rawType)) {
+    return extMime || 'application/octet-stream';
+  }
+  if (THEORY_MIME_ALIASES[rawType]) {
+    return THEORY_MIME_ALIASES[rawType];
+  }
+  if (ALLOWED_THEORY_MIMES.has(rawType)) {
+    return rawType;
+  }
+  return rawType || extMime || 'application/octet-stream';
+}
+
+export function isTheoryImageFile(file: { name?: string | null; mime?: string | null }): boolean {
+  const mime = (file.mime ?? '').trim().toLowerCase();
+  if (mime.startsWith('image/')) return true;
+  const ext = getFileExtension(file.name ?? '');
+  return (ALLOWED_THEORY_IMAGE_EXTENSIONS as readonly string[]).includes(ext);
+}
 
 export function validateTheoryUploadFile(file: {
   name: string;
   type: string;
   size: number;
-}): { valid: boolean; error?: string } {
-  const lowerName = file.name.toLowerCase();
-  const hasValidExt = ALLOWED_THEORY_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
-  if (!hasValidExt) {
+}): { valid: boolean; error?: string; resolvedMime?: string } {
+  const ext = getFileExtension(file.name);
+  const extMime = THEORY_EXTENSION_MIME_MAP[ext];
+  if (!extMime) {
     return {
       valid: false,
-      error: 'Only PDF (.pdf), Word 97-2003 (.doc), and Word (.docx) files are accepted.',
+      error:
+        'Only PDF (.pdf), Word (.doc, .docx), and image files (.jpg, .jpeg, .png, .webp, .gif, .heic) are accepted.',
     };
   }
 
-  if (file.type && !ALLOWED_THEORY_MIMES.has(file.type)) {
+  const rawType = (file.type ?? '').trim().toLowerCase();
+  const resolvedMime = resolveTheoryUploadMime(file);
+  if (rawType && !GENERIC_BINARY_MIMES.has(rawType) && !ALLOWED_THEORY_MIMES.has(resolvedMime)) {
     return {
       valid: false,
-      error: `Unsupported file MIME type (${file.type}). Upload a valid PDF or Word document.`,
+      error: `Unsupported file MIME type (${file.type}). Upload a valid PDF, Word document, or image.`,
     };
   }
 
@@ -246,11 +325,38 @@ export function validateTheoryUploadFile(file: {
   if (file.size > MAX_THEORY_FILE_BYTES) {
     return {
       valid: false,
-      error: 'File exceeds the maximum allowed size of 10 MB.',
+      error: 'File exceeds the maximum allowed size of 10 MB per file.',
     };
   }
 
-  return { valid: true };
+  return { valid: true, resolvedMime };
+}
+
+/**
+ * Extracts all uploaded theory attachments from a student answer, preserving
+ * backwards compatibility with legacy single-file columns.
+ */
+export function getUploadedFilesFromAnswer(
+  answer?: Partial<StudentAnswer> | null,
+): UploadedTheoryFile[] {
+  const fromJson = answer?.answer_json?.uploadedFiles;
+  if (Array.isArray(fromJson) && fromJson.length > 0) {
+    return fromJson.filter(
+      (f): f is UploadedTheoryFile =>
+        Boolean(f && typeof f.path === 'string' && f.path.length > 0 && typeof f.name === 'string'),
+    );
+  }
+  if (answer?.uploaded_file_path && answer?.uploaded_file_name) {
+    return [
+      {
+        path: answer.uploaded_file_path,
+        name: answer.uploaded_file_name,
+        mime: answer.uploaded_file_mime ?? '',
+        size: answer.uploaded_file_size ?? 0,
+      },
+    ];
+  }
+  return [];
 }
 
 /**

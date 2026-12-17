@@ -1,27 +1,43 @@
-import { describe, expect, it, vi } from 'vitest';
-import { render, fireEvent } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { render, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { useExamLockdown } from '../hooks/useExamLockdown';
 import { AuthProvider } from '../contexts/AuthContext';
 import { LoginPage } from '../pages/AuthPages';
 import { ExamEnginePage } from '../pages/student/ExamEnginePage';
+import * as supabaseModule from '../lib/supabase';
 
 function LockdownHarness({
   onViolation,
 }: {
   onViolation: (type: string, desc: string) => void;
 }) {
-  useExamLockdown({
+  const { beginFilePicker, endFilePicker } = useExamLockdown({
     enabled: true,
     requireFullscreen: true,
     disableCopyPaste: true,
     isSubmitting: false,
     onViolation: (t, d) => onViolation(t, d),
   });
-  return <div data-testid="exam-surface">Exam Surface</div>;
+  return (
+    <div>
+      <div data-testid="exam-surface">Exam Surface</div>
+      <button type="button" data-testid="start-picker" onClick={beginFilePicker}>
+        Open Picker
+      </button>
+      <button type="button" data-testid="end-picker" onClick={() => endFilePicker(500)}>
+        Close Picker
+      </button>
+    </div>
+  );
 }
 
 describe('Strict Examination Lockdown Hook', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
   it('detects context menu, copy/paste, and window blur violations', () => {
     const spy = vi.fn();
     const { getByTestId } = render(<LockdownHarness onViolation={spy} />);
@@ -31,6 +47,26 @@ describe('Strict Examination Lockdown Hook', () => {
 
     fireEvent.copy(getByTestId('exam-surface'));
     expect(spy).toHaveBeenCalledWith('copy_paste_attempt', expect.any(String));
+
+    fireEvent.blur(window);
+    expect(spy).toHaveBeenCalledWith('window_blur', expect.any(String));
+  });
+
+  it('suppresses blur and visibility violations while file picker is active and resumes afterward', () => {
+    vi.useFakeTimers();
+    const spy = vi.fn();
+    const { getByTestId } = render(<LockdownHarness onViolation={spy} />);
+
+    fireEvent.click(getByTestId('start-picker'));
+    fireEvent.blur(window);
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    fireEvent(document, new Event('visibilitychange'));
+
+    expect(spy).not.toHaveBeenCalled();
+
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    fireEvent.click(getByTestId('end-picker'));
+    vi.advanceTimersByTime(600);
 
     fireEvent.blur(window);
     expect(spy).toHaveBeenCalledWith('window_blur', expect.any(String));
@@ -134,6 +170,108 @@ describe('ExamEnginePage UI & Navigation', () => {
     fireEvent.click(getByRole('button', { name: /next/i }));
     expect(getByText('Question 2 of 2')).toBeInTheDocument();
     expect(getByText(/Method 1: Rich Text Answer Editor/i)).toBeInTheDocument();
-    expect(getByText(/Method 2: Upload Written Script/i)).toBeInTheDocument();
+    expect(getByText(/Method 2: Upload Written Scripts or Images/i)).toBeInTheDocument();
+  });
+
+  it('allows uploading 3+ images in strict mode without triggering a violation', async () => {
+    const uploadMock = vi.fn().mockResolvedValue({ error: null });
+    vi.spyOn(supabaseModule.supabase.storage, 'from').mockReturnValue({
+      upload: uploadMock,
+      remove: vi.fn().mockResolvedValue({ error: null }),
+      createSignedUrl: vi.fn().mockResolvedValue({ data: { signedUrl: '' }, error: null }),
+    } as unknown as ReturnType<typeof supabaseModule.supabase.storage.from>);
+
+    const invokeSpy = vi
+      .spyOn(supabaseModule, 'invokeEdgeFunction')
+      .mockResolvedValue({ serverTime: new Date().toISOString(), saved: {} });
+
+    const now = Date.now();
+    const bootstrapData = {
+      serverTime: new Date(now).toISOString(),
+      attempt: {
+        id: 'att-strict',
+        exam_id: 'ex-1',
+        student_id: 'stu-1',
+        attempt_number: 1,
+        status: 'in_progress',
+        started_at: new Date(now).toISOString(),
+        server_deadline: new Date(now + 30 * 60_000).toISOString(),
+        submitted_at: null,
+        question_order: ['q-theory'],
+        option_orders: {},
+        violation_count: 0,
+        is_flagged: false,
+        flag_reason: null,
+        created_at: new Date(now).toISOString(),
+        updated_at: new Date(now).toISOString(),
+      },
+      exam: {
+        id: 'ex-1',
+        title: 'Biochemistry Theory Exam',
+        description: '',
+        instructions: '',
+        duration_minutes: 30,
+        total_marks: 10,
+        pass_mark: 5,
+        strict_mode_enabled: true,
+        max_violations: 3,
+        violation_action: 'auto_submit',
+        require_fullscreen: false,
+        disable_copy_paste: false,
+        seb_enabled: false,
+      },
+      questions: [
+        {
+          question_id: 'q-theory',
+          order_index: 1,
+          question_type: 'theory',
+          prompt: 'Draw and explain the Krebs cycle.',
+          options: [],
+          marks: 10,
+          allow_file_upload: true,
+        },
+      ],
+      answers: [],
+    };
+
+    const { container, getByText } = render(
+      <MemoryRouter initialEntries={[{ pathname: '/student/attempt/att-strict', state: { bootstrapData } }]}>
+        <AuthProvider>
+          <Routes>
+            <Route path="/student/attempt/:attemptId" element={<ExamEnginePage />} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(fileInput).toBeTruthy();
+    expect(fileInput.multiple).toBe(true);
+
+    // Opening file picker and blurring window should NOT log a violation
+    fireEvent.click(fileInput);
+    fireEvent.blur(window);
+
+    const img1 = new File(['img1'], 'page1.jpg', { type: 'image/jpeg' });
+    const img2 = new File(['img2'], 'page2.png', { type: 'image/png' });
+    const img3 = new File(['img3'], 'page3.webp', { type: 'image/webp' });
+    fireEvent.change(fileInput, { target: { files: [img1, img2, img3] } });
+
+    await waitFor(() => {
+      expect(uploadMock).toHaveBeenCalledTimes(3);
+      expect(getByText(/1\. page1\.jpg/)).toBeInTheDocument();
+      expect(getByText(/2\. page2\.png/)).toBeInTheDocument();
+      expect(getByText(/3\. page3\.webp/)).toBeInTheDocument();
+      expect(getByText(/3 \/ 10 attached/)).toBeInTheDocument();
+    });
+
+    expect(invokeSpy).not.toHaveBeenCalledWith('log-violation', expect.anything());
+    expect(invokeSpy).toHaveBeenCalledWith(
+      'save-answer',
+      expect.objectContaining({
+        attemptId: 'att-strict',
+        questionId: 'q-theory',
+      }),
+    );
   });
 });

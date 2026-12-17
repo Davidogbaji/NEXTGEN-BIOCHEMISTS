@@ -21,6 +21,7 @@ Follow these procedures in order to take ExamPro from source code to a live, pro
      - Open **SQL Editor** in Supabase and run `supabase/migrations/0001_initial_schema.sql`.
      - Then run `supabase/migrations/0002_rls_and_security.sql`.
      - Then run `supabase/migrations/0003_profile_backfill_and_grants.sql` (grants authenticated permissions and backfills profiles for any pre-existing auth users).
+     - Run `0004_update_branding.sql`, `0005_service_role_grants.sql`, `0006_lock_exam_until_start_time.sql`, and `0007_multi_file_uploads_and_images.sql` (enables multi-file & image uploads in `theory-scripts`).
      - *(Optional)* Run `supabase/seed.sql` to populate sample subjects (`MTH-101`, `PHY-101`, `ENG-101`, `CSC-101`), sample classes, and 6 starter questions.
 
 3. **Verify Private Storage Bucket**
@@ -109,7 +110,7 @@ Self-registration always creates a `student` account to prevent privilege escala
           - For `short_answer` / `theory`: marking rubric notes for tutors
         - `marks`: Positive number (e.g., `2`, `10`).
         - `difficulty`: `easy`, `medium`, or `hard`.
-        - `allow_file_upload`: `true` or `false` (for `theory` PDF/DOC/DOCX uploads).
+        - `allow_file_upload`: `true` or `false` (for `theory` PDF/DOC/DOCX and multi-image uploads).
         - `explanation`: Optional explanation.
      4. Upload the file in the modal, review the **Valid Ready** preview and fix any flagged row errors, then click **Import N Questions**.
    - **Option B — Individual Question Editor**: Click **Add Question** to create or edit questions one at a time.
@@ -126,7 +127,7 @@ Self-registration always creates a `student` account to prevent privilege escala
 
 2. **Take Examination (Student)**
    - Sign in with a student account enrolled in that class -> **Examinations** -> **Start Examination**.
-   - Confirm server countdown timer, auto-save status, question navigation, rich-text theory editor, and PDF/DOC/DOCX upload.
+   - Confirm server countdown timer, auto-save status, question navigation, rich-text theory editor, and PDF/DOC/DOCX or multi-image upload.
    - Submit the examination (or test lockdown violation/timer expiry).
 
 3. **Grade & Publish Results (Admin)**

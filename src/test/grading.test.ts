@@ -8,7 +8,9 @@ import {
   formatDurationUntil,
   getExamScheduleState,
   getTimerWarningMilestone,
+  getUploadedFilesFromAnswer,
   isQuestionAutoGradable,
+  isTheoryImageFile,
   validateTheoryUploadFile,
 } from '../lib/grading';
 
@@ -168,6 +170,74 @@ describe('Theory Script File Validation & SEB Config', () => {
         size: 15 * 1024 * 1024,
       }).valid,
     ).toBe(false);
+  });
+
+  it('accepts multiple image formats and resolves empty/generic MIME types by extension', () => {
+    const jpg = validateTheoryUploadFile({
+      name: 'page1.jpg',
+      type: 'image/jpeg',
+      size: 1024 * 200,
+    });
+    expect(jpg.valid).toBe(true);
+    expect(jpg.resolvedMime).toBe('image/jpeg');
+
+    const png = validateTheoryUploadFile({
+      name: 'diagram.png',
+      type: 'image/png',
+      size: 1024 * 300,
+    });
+    expect(png.valid).toBe(true);
+
+    const heic = validateTheoryUploadFile({
+      name: 'handwritten.HEIC',
+      type: '',
+      size: 1024 * 400,
+    });
+    expect(heic.valid).toBe(true);
+    expect(heic.resolvedMime).toBe('image/heic');
+
+    const docxGeneric = validateTheoryUploadFile({
+      name: 'script.docx',
+      type: 'application/octet-stream',
+      size: 4096,
+    });
+    expect(docxGeneric.valid).toBe(true);
+    expect(docxGeneric.resolvedMime).toBe(
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    );
+
+    expect(isTheoryImageFile({ name: 'page1.jpg', mime: 'image/jpeg' })).toBe(true);
+    expect(isTheoryImageFile({ name: 'script.pdf', mime: 'application/pdf' })).toBe(false);
+  });
+
+  it('extracts both legacy single-file and multi-file attachments from student answers', () => {
+    expect(
+      getUploadedFilesFromAnswer({
+        uploaded_file_path: 'u1/a1/q1/legacy.pdf',
+        uploaded_file_name: 'legacy.pdf',
+        uploaded_file_mime: 'application/pdf',
+        uploaded_file_size: 1234,
+      }),
+    ).toEqual([
+      {
+        path: 'u1/a1/q1/legacy.pdf',
+        name: 'legacy.pdf',
+        mime: 'application/pdf',
+        size: 1234,
+      },
+    ]);
+
+    expect(
+      getUploadedFilesFromAnswer({
+        answer_json: {
+          uploadedFiles: [
+            { path: 'p1', name: 'page1.jpg', mime: 'image/jpeg', size: 100 },
+            { path: 'p2', name: 'page2.png', mime: 'image/png', size: 200 },
+            { path: 'p3', name: 'page3.webp', mime: 'image/webp', size: 300 },
+          ],
+        },
+      }),
+    ).toHaveLength(3);
   });
 
   it('generates valid Safe Exam Browser plist XML', () => {

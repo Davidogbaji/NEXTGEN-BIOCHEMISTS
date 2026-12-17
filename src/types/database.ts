@@ -174,10 +174,19 @@ export interface ExamAttempt {
   profiles?: Profile;
 }
 
+export interface UploadedTheoryFile {
+  path: string;
+  name: string;
+  mime: string;
+  size: number;
+  uploaded_at?: string;
+}
+
 export interface StudentAnswerJson {
   optionId?: string;
   optionIds?: string[];
   text?: string;
+  uploadedFiles?: UploadedTheoryFile[];
 }
 
 export interface StudentAnswer {

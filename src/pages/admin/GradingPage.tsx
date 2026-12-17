@@ -5,7 +5,9 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Download,
+  ExternalLink,
   FileText,
+  Image as ImageIcon,
   Save,
   Send,
 } from 'lucide-react';
@@ -14,7 +16,11 @@ import type { Question, StudentAnswer, Submission } from '../../types/database';
 import { Badge } from '../../components/ui/Badge';
 import { sanitizeRichHtml } from '../../components/ui/RichTextEditor';
 import { EmptyState, ErrorBanner, LoadingSpinner } from '../../components/ui/StateViews';
-import { isQuestionAutoGradable } from '../../lib/grading';
+import {
+  getUploadedFilesFromAnswer,
+  isQuestionAutoGradable,
+  isTheoryImageFile,
+} from '../../lib/grading';
 
 interface GradingQuestionRow {
   question: Question;
@@ -90,7 +96,7 @@ export function GradingPage() {
 
       const initialScores: Record<string, string> = {};
       const initialFeedbacks: Record<string, string> = {};
-      const urlMap: Record<string, string> = {};
+      const filePathsToSign: string[] = [];
       const rows: GradingQuestionRow[] = [];
 
       for (const link of eqRes.data ?? []) {
@@ -104,16 +110,28 @@ export function GradingPage() {
           initialFeedbacks[q.id] = answer?.tutor_feedback ?? '';
         }
 
-        if (answer?.uploaded_file_path) {
-          const { data: signed } = await supabase.storage
-            .from('theory-scripts')
-            .createSignedUrl(answer.uploaded_file_path, 3600);
-          if (signed?.signedUrl) {
-            urlMap[q.id] = signed.signedUrl;
-          }
+        for (const f of getUploadedFilesFromAnswer(answer)) {
+          filePathsToSign.push(f.path);
         }
 
         rows.push({ question: q, maxMarks, answer });
+      }
+
+      const urlMap: Record<string, string> = {};
+      if (filePathsToSign.length > 0) {
+        const signedResults = await Promise.allSettled(
+          filePathsToSign.map(async (path) => {
+            const { data: signed } = await supabase.storage
+              .from('theory-scripts')
+              .createSignedUrl(path, 3600);
+            return signed?.signedUrl ? ([path, signed.signedUrl] as const) : null;
+          }),
+        );
+        for (const r of signedResults) {
+          if (r.status === 'fulfilled' && r.value) {
+            urlMap[r.value[0]] = r.value[1];
+          }
+        }
       }
 
       setItems(rows);
@@ -373,7 +391,7 @@ export function GradingPage() {
             row.question.correct_answer,
           );
           const ans = row.answer;
-          const fileUrl = signedUrls[row.question.id];
+          const uploadedFiles = getUploadedFilesFromAnswer(ans);
 
           const resolveOptionLabel = (id?: string) => {
             if (!id) return null;
@@ -461,30 +479,78 @@ export function GradingPage() {
                       <p className="text-sm italic text-slate-400">No typed response provided.</p>
                     )}
 
-                    {ans?.uploaded_file_name && (
-                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3">
-                        <div className="flex items-center gap-2.5 text-sm">
-                          <FileText className="h-5 w-5 text-royal-600" />
-                          <div>
-                            <p className="font-semibold text-slate-900">{ans.uploaded_file_name}</p>
-                            <p className="text-xs text-slate-500">
-                              {ans.uploaded_file_size
-                                ? `${(ans.uploaded_file_size / 1024).toFixed(1)} KB`
-                                : 'Uploaded script'}
-                            </p>
-                          </div>
+                    {uploadedFiles.length > 0 && (
+                      <div className="space-y-2.5">
+                        <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                          Attached Scripts &amp; Images ({uploadedFiles.length})
+                        </p>
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          {uploadedFiles.map((fileItem, fIdx) => {
+                            const fileUrl = signedUrls[fileItem.path];
+                            const isImg = isTheoryImageFile(fileItem);
+                            return (
+                              <div
+                                key={fileItem.path}
+                                className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 space-y-2.5"
+                              >
+                                {isImg && fileUrl && (
+                                  <a
+                                    href={fileUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="block overflow-hidden rounded-lg border border-blue-200 bg-white"
+                                  >
+                                    <img
+                                      src={fileUrl}
+                                      alt={fileItem.name}
+                                      className="max-h-56 w-full object-contain bg-slate-50"
+                                    />
+                                  </a>
+                                )}
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex min-w-0 items-center gap-2.5 text-sm">
+                                    {isImg ? (
+                                      <ImageIcon className="h-5 w-5 shrink-0 text-royal-600" />
+                                    ) : (
+                                      <FileText className="h-5 w-5 shrink-0 text-royal-600" />
+                                    )}
+                                    <div className="min-w-0">
+                                      <p className="truncate font-semibold text-slate-900">
+                                        {fIdx + 1}. {fileItem.name}
+                                      </p>
+                                      <p className="text-xs text-slate-500">
+                                        {isImg ? 'Image' : 'Document'} •{' '}
+                                        {fileItem.size
+                                          ? `${(fileItem.size / 1024).toFixed(1)} KB`
+                                          : 'Uploaded'}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  {fileUrl && (
+                                    <a
+                                      href={fileUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-royal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-royal-700"
+                                    >
+                                      {isImg ? (
+                                        <>
+                                          <ExternalLink className="h-3.5 w-3.5" />
+                                          Open Full Image
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Download className="h-3.5 w-3.5" />
+                                          View / Download
+                                        </>
+                                      )}
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
-                        {fileUrl && (
-                          <a
-                            href={fileUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-royal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-royal-700"
-                          >
-                            <Download className="h-3.5 w-3.5" />
-                            View / Download Script
-                          </a>
-                        )}
                       </div>
                     )}
                   </>
