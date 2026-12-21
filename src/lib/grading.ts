@@ -1,6 +1,9 @@
 import type {
   CorrectAnswerPayload,
   GradeBand,
+  ObjectiveReviewFilter,
+  ObjectiveReviewItem,
+  ObjectiveReviewStatus,
   QuestionType,
   StudentAnswer,
   StudentAnswerJson,
@@ -401,4 +404,119 @@ export function buildSebConfigXml(params: {
 </dict>
 </plist>
 `;
+}
+
+/**
+ * Checks whether a student provided any non-empty response for an objective question.
+ */
+export function isObjectiveAnswerProvided(
+  questionType: QuestionType,
+  studentAnswer?: StudentAnswerJson | null,
+): boolean {
+  if (!studentAnswer) return false;
+  if (questionType === 'mcq' || questionType === 'true_false') {
+    return typeof studentAnswer.optionId === 'string' && studentAnswer.optionId.trim().length > 0;
+  }
+  if (questionType === 'multi_select') {
+    return (
+      Array.isArray(studentAnswer.optionIds) &&
+      studentAnswer.optionIds.some((id) => typeof id === 'string' && id.trim().length > 0)
+    );
+  }
+  if (questionType === 'fill_blank' || questionType === 'short_answer') {
+    return typeof studentAnswer.text === 'string' && studentAnswer.text.trim().length > 0;
+  }
+  return false;
+}
+
+/**
+ * Resolves normalized review metadata for a single objective review item,
+ * preferring the server-stored grading result and falling back to local evaluation
+ * only if the stored columns are null.
+ */
+export function resolveObjectiveReviewItem(item: ObjectiveReviewItem): {
+  isAnswered: boolean;
+  isCorrect: boolean;
+  score: number;
+  maxMarks: number;
+  status: ObjectiveReviewStatus;
+} {
+  const maxMarks = Number(item.marks ?? 0);
+  const isAnswered = isObjectiveAnswerProvided(item.question_type, item.student_answer);
+  const fallback =
+    item.is_correct === null || item.is_correct === undefined || item.objective_score === null || item.objective_score === undefined
+      ? evaluateObjectiveAnswer(
+          item.question_type,
+          item.correct_answer ?? {},
+          item.student_answer ?? {},
+          maxMarks,
+        )
+      : null;
+
+  const isCorrect =
+    item.is_correct !== null && item.is_correct !== undefined
+      ? Boolean(item.is_correct)
+      : Boolean(fallback?.isCorrect);
+  const score =
+    item.objective_score !== null && item.objective_score !== undefined
+      ? Number(item.objective_score)
+      : Number(fallback?.score ?? 0);
+
+  const status: ObjectiveReviewStatus = !isAnswered
+    ? 'unanswered'
+    : isCorrect
+      ? 'correct'
+      : 'wrong';
+
+  return { isAnswered, isCorrect, score, maxMarks, status };
+}
+
+export interface ObjectiveReviewSummary {
+  total: number;
+  correct: number;
+  wrong: number;
+  unanswered: number;
+  score: number;
+  maxScore: number;
+  percentage: number;
+}
+
+export function summarizeObjectiveReview(items: ObjectiveReviewItem[]): ObjectiveReviewSummary {
+  let correct = 0;
+  let wrong = 0;
+  let unanswered = 0;
+  let score = 0;
+  let maxScore = 0;
+
+  for (const item of items) {
+    const resolved = resolveObjectiveReviewItem(item);
+    maxScore += resolved.maxMarks;
+    score += resolved.score;
+    if (resolved.status === 'correct') correct += 1;
+    else if (resolved.status === 'wrong') wrong += 1;
+    else unanswered += 1;
+  }
+
+  const roundedScore = Number(score.toFixed(2));
+  const roundedMax = Number(maxScore.toFixed(2));
+  const percentage =
+    roundedMax > 0 ? Number(((roundedScore / roundedMax) * 100).toFixed(1)) : 0;
+
+  return {
+    total: items.length,
+    correct,
+    wrong,
+    unanswered,
+    score: roundedScore,
+    maxScore: roundedMax,
+    percentage,
+  };
+}
+
+export function filterObjectiveReviewItems(
+  items: ObjectiveReviewItem[],
+  filter: ObjectiveReviewFilter,
+): ObjectiveReviewItem[] {
+  if (filter === 'all') return items;
+  return items.filter((item) => resolveObjectiveReviewItem(item).status === filter);
 }

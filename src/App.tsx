@@ -59,6 +59,9 @@ const ExamEnginePage = lazy(() =>
 const StudentAttemptsPage = lazy(() =>
   import('./pages/student/StudentAttemptsPage').then((m) => ({ default: m.StudentAttemptsPage })),
 );
+const ObjectiveReviewPage = lazy(() =>
+  import('./pages/student/ObjectiveReviewPage').then((m) => ({ default: m.ObjectiveReviewPage })),
+);
 const StudentResultsPage = lazy(() =>
   import('./pages/student/StudentResultsPage').then((m) => ({ default: m.StudentResultsPage })),
 );
@@ -134,6 +137,7 @@ export function App() {
                 <Route path="exams" element={<StudentExamsPage />} />
                 <Route path="exams/:examId/start" element={<PreExamInstructionsPage />} />
                 <Route path="attempts" element={<StudentAttemptsPage />} />
+                <Route path="attempts/:attemptId/review" element={<ObjectiveReviewPage />} />
                 <Route path="results" element={<StudentResultsPage />} />
               </Route>
 

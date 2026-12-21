@@ -716,6 +716,13 @@ export function ExamEnginePage() {
           <div className="pt-3 flex flex-wrap justify-center gap-3">
             <button
               type="button"
+              onClick={() => navigate(`/student/attempts/${data.attempt.id}/review`)}
+              className="rounded-xl bg-royal-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-royal-700"
+            >
+              Review Objective Answers
+            </button>
+            <button
+              type="button"
               onClick={() => navigate('/student/attempts')}
               className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
             >

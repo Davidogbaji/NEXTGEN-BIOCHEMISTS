@@ -21,7 +21,7 @@ Follow these procedures in order to take ExamPro from source code to a live, pro
      - Open **SQL Editor** in Supabase and run `supabase/migrations/0001_initial_schema.sql`.
      - Then run `supabase/migrations/0002_rls_and_security.sql`.
      - Then run `supabase/migrations/0003_profile_backfill_and_grants.sql` (grants authenticated permissions and backfills profiles for any pre-existing auth users).
-     - Run `0004_update_branding.sql`, `0005_service_role_grants.sql`, `0006_lock_exam_until_start_time.sql`, and `0007_multi_file_uploads_and_images.sql` (enables multi-file & image uploads in `theory-scripts`).
+     - Run `0004_update_branding.sql`, `0005_service_role_grants.sql`, `0006_lock_exam_until_start_time.sql`, `0007_multi_file_uploads_and_images.sql` (enables multi-file & image uploads in `theory-scripts`), and `0008_objective_answer_review.sql` (adds the post-submission objective answer review RPC).
      - *(Optional)* Run `supabase/seed.sql` to populate sample subjects (`MTH-101`, `PHY-101`, `ENG-101`, `CSC-101`), sample classes, and 6 starter questions.
 
 3. **Verify Private Storage Bucket**

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Award, Download } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Award, ClipboardCheck, Download } from 'lucide-react';
 import { exportSingleResultSlipPdf } from '../../lib/exportUtils';
 import { supabase } from '../../lib/supabase';
 import type { ExamResult } from '../../types/database';
@@ -97,18 +98,27 @@ export function StudentResultsPage() {
                 </p>
               )}
 
-              <div className="flex items-center justify-between border-t border-slate-100 pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
                 <span className="text-xs text-slate-400">
                   Published {r.published_at ? new Date(r.published_at).toLocaleDateString() : ''}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => exportSingleResultSlipPdf(r)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-navy-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-navy-800"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  Download Result Slip (PDF)
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link
+                    to={`/student/attempts/${r.attempt_id}/review`}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-royal-600/30 bg-blue-50 px-3 py-2 text-xs font-semibold text-royal-600 hover:bg-blue-100"
+                  >
+                    <ClipboardCheck className="h-3.5 w-3.5" />
+                    Review Objectives
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => exportSingleResultSlipPdf(r)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-navy-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-navy-800"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Download Result Slip (PDF)
+                  </button>
+                </div>
               </div>
             </div>
           ))}

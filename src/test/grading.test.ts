@@ -4,15 +4,20 @@ import {
   computeLetterGrade,
   computeRemainingSeconds,
   evaluateObjectiveAnswer,
+  filterObjectiveReviewItems,
   formatCountdown,
   formatDurationUntil,
   getExamScheduleState,
   getTimerWarningMilestone,
   getUploadedFilesFromAnswer,
+  isObjectiveAnswerProvided,
   isQuestionAutoGradable,
   isTheoryImageFile,
+  resolveObjectiveReviewItem,
+  summarizeObjectiveReview,
   validateTheoryUploadFile,
 } from '../lib/grading';
+import type { ObjectiveReviewItem } from '../types/database';
 
 describe('Objective Auto-Grading Engine', () => {
   it('grades MCQ correctly for matching and non-matching options', () => {
@@ -285,5 +290,115 @@ describe('Exam Schedule Lock Until Start Time', () => {
       new Date('2026-12-12T12:00:00.000Z').getTime(),
     );
     expect(closedState.phase).toBe('closed');
+  });
+});
+
+describe('Objective Answer Review Helpers', () => {
+  const sampleItems: ObjectiveReviewItem[] = [
+    {
+      question_id: 'q1',
+      order_index: 1,
+      question_type: 'mcq',
+      prompt: 'Which enzyme synthesizes ATP?',
+      options: [
+        { id: 'a', text: 'ATP synthase' },
+        { id: 'b', text: 'Hexokinase' },
+      ],
+      marks: 2,
+      student_answer: { optionId: 'a' },
+      correct_answer: { optionId: 'a' },
+      explanation: 'ATP synthase couples proton gradient to ATP production.',
+      is_correct: true,
+      objective_score: 2,
+    },
+    {
+      question_id: 'q2',
+      order_index: 2,
+      question_type: 'multi_select',
+      prompt: 'Select purine bases.',
+      options: [
+        { id: 'a', text: 'Adenine' },
+        { id: 'b', text: 'Guanine' },
+        { id: 'c', text: 'Cytosine' },
+      ],
+      marks: 3,
+      student_answer: { optionIds: ['a', 'c'] },
+      correct_answer: { optionIds: ['a', 'b'] },
+      explanation: '',
+      is_correct: false,
+      objective_score: 0,
+    },
+    {
+      question_id: 'q3',
+      order_index: 3,
+      question_type: 'fill_blank',
+      prompt: 'Glycolysis occurs in the ____.',
+      options: [],
+      marks: 2,
+      student_answer: { text: '   ' },
+      correct_answer: { acceptedAnswers: ['cytoplasm', 'cytosol'], caseSensitive: false },
+      explanation: '',
+      is_correct: false,
+      objective_score: 0,
+    },
+    {
+      question_id: 'q4',
+      order_index: 4,
+      question_type: 'short_answer',
+      prompt: 'Full name of ATP?',
+      options: [],
+      marks: 3,
+      student_answer: { text: 'adenosine triphosphate' },
+      correct_answer: { acceptedAnswers: ['Adenosine triphosphate'], caseSensitive: false },
+      explanation: '',
+      is_correct: null,
+      objective_score: null,
+    },
+  ];
+
+  it('detects whether objective answers were provided', () => {
+    expect(isObjectiveAnswerProvided('mcq', { optionId: 'a' })).toBe(true);
+    expect(isObjectiveAnswerProvided('mcq', {})).toBe(false);
+    expect(isObjectiveAnswerProvided('multi_select', { optionIds: ['a'] })).toBe(true);
+    expect(isObjectiveAnswerProvided('multi_select', { optionIds: [] })).toBe(false);
+    expect(isObjectiveAnswerProvided('fill_blank', { text: '  ' })).toBe(false);
+    expect(isObjectiveAnswerProvided('short_answer', { text: 'ATP' })).toBe(true);
+  });
+
+  it('resolves review status and falls back to evaluation when server fields are null', () => {
+    expect(resolveObjectiveReviewItem(sampleItems[0]).status).toBe('correct');
+    expect(resolveObjectiveReviewItem(sampleItems[1]).status).toBe('wrong');
+    expect(resolveObjectiveReviewItem(sampleItems[2]).status).toBe('unanswered');
+    expect(resolveObjectiveReviewItem(sampleItems[3])).toEqual({
+      isAnswered: true,
+      isCorrect: true,
+      score: 3,
+      maxMarks: 3,
+      status: 'correct',
+    });
+  });
+
+  it('summarizes and filters objective review items accurately', () => {
+    expect(summarizeObjectiveReview(sampleItems)).toEqual({
+      total: 4,
+      correct: 2,
+      wrong: 1,
+      unanswered: 1,
+      score: 5,
+      maxScore: 10,
+      percentage: 50,
+    });
+
+    expect(filterObjectiveReviewItems(sampleItems, 'all')).toHaveLength(4);
+    expect(filterObjectiveReviewItems(sampleItems, 'correct').map((i) => i.question_id)).toEqual([
+      'q1',
+      'q4',
+    ]);
+    expect(filterObjectiveReviewItems(sampleItems, 'wrong').map((i) => i.question_id)).toEqual([
+      'q2',
+    ]);
+    expect(
+      filterObjectiveReviewItems(sampleItems, 'unanswered').map((i) => i.question_id),
+    ).toEqual(['q3']);
   });
 });

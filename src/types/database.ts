@@ -112,6 +112,27 @@ export interface StudentQuestionDTO {
   allow_file_upload: boolean;
 }
 
+/**
+ * Objective question review item returned to students strictly AFTER submission
+ * via the get_attempt_objective_review RPC.
+ */
+export interface ObjectiveReviewItem {
+  question_id: string;
+  order_index: number;
+  question_type: QuestionType;
+  prompt: string;
+  options: QuestionOption[];
+  marks: number;
+  student_answer: StudentAnswerJson;
+  correct_answer: CorrectAnswerPayload;
+  explanation: string;
+  is_correct: boolean | null;
+  objective_score: number | null;
+}
+
+export type ObjectiveReviewStatus = 'correct' | 'wrong' | 'unanswered';
+export type ObjectiveReviewFilter = 'all' | ObjectiveReviewStatus;
+
 export interface Exam {
   id: string;
   title: string;

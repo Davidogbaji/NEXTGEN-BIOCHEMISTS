@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { History, Play } from 'lucide-react';
+import { ClipboardCheck, History, Play } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import type { ExamAttempt } from '../../types/database';
 import { Badge } from '../../components/ui/Badge';
@@ -106,7 +106,12 @@ export function StudentAttemptsPage() {
                           <Play className="h-3.5 w-3.5" /> Resume
                         </Link>
                       ) : (
-                        <span className="text-xs text-slate-400">Locked</span>
+                        <Link
+                          to={`/student/attempts/${a.id}/review`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-royal-600/30 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-royal-600 hover:bg-blue-100"
+                        >
+                          <ClipboardCheck className="h-3.5 w-3.5" /> Review Objectives
+                        </Link>
                       )}
                     </td>
                   </tr>
