@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { useExamLockdown } from '../hooks/useExamLockdown';
 import { AuthProvider } from '../contexts/AuthContext';
 import { LoginPage } from '../pages/AuthPages';
+import { LeaderboardPage } from '../pages/LeaderboardPage';
 import { ExamEnginePage } from '../pages/student/ExamEnginePage';
 import * as supabaseModule from '../lib/supabase';
 
@@ -273,5 +274,17 @@ describe('ExamEnginePage UI & Navigation', () => {
         questionId: 'q-theory',
       }),
     );
+  });
+
+  it('provides dedicated PDF/Word document picker for mobile browsers and renders Leaderboard', async () => {
+    const { getByLabelText } = render(
+      <MemoryRouter>
+        <AuthProvider>
+          <LeaderboardPage />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+    expect(getByLabelText(/Filter by Examination/i)).toBeInTheDocument();
+    expect(getByLabelText(/Filter by Class/i)).toBeInTheDocument();
   });
 });

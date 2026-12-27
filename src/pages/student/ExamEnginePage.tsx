@@ -13,11 +13,9 @@ import {
   Loader2,
   Lock,
   Maximize2,
-  Plus,
   Send,
   ShieldAlert,
   Trash2,
-  Upload,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useExamLockdown } from '../../hooks/useExamLockdown';
@@ -463,7 +461,8 @@ export function ExamEnginePage() {
 
     setSaveStatus('saving');
     saveDebounceRef.current = window.setTimeout(() => {
-      persistAnswerToServer(questionId, updated);
+      const latest = answersRef.current[questionId] ?? updated;
+      persistAnswerToServer(questionId, latest);
     }, 700);
     return Promise.resolve(true);
   };
@@ -803,7 +802,7 @@ export function ExamEnginePage() {
             <button
               type="button"
               onClick={() => setSubmitModalOpen(true)}
-              disabled={isSubmitting}
+              disabled={isSubmitting || uploadingFile}
               className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
             >
               <Send className="h-4 w-4" />
@@ -1035,7 +1034,8 @@ export function ExamEnginePage() {
 
                     return (
                       <div
-                        className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 space-y-3"
+                        data-file-upload-zone="true"
+                        className="select-auto rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 space-y-3"
                         onDragOver={(e) => {
                           e.preventDefault();
                         }}
@@ -1053,7 +1053,7 @@ export function ExamEnginePage() {
                               Method 2: Upload Written Scripts or Images (PDF, DOC, DOCX, JPG, PNG — Max 10 MB/file)
                             </p>
                             <p className="text-xs text-slate-500">
-                              You can upload documents or multiple images (up to {MAX_THEORY_FILES_PER_QUESTION} files). Opening the file picker will not trigger an exam violation.
+                              Use <strong>Upload PDF / Word Document</strong> on mobile phones to browse Files or Drive directly, or attach up to {MAX_THEORY_FILES_PER_QUESTION} photos.
                             </p>
                           </div>
                           {uploadedFiles.length > 0 && (
@@ -1121,45 +1121,87 @@ export function ExamEnginePage() {
                         )}
 
                         {canAddMore && (
-                          <label
-                            onPointerDown={beginFilePicker}
-                            onClick={beginFilePicker}
-                            className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-royal-600 hover:bg-blue-50/40"
-                          >
-                            {uploadingFile ? (
-                              <>
-                                <Loader2 className="h-4 w-4 animate-spin" />
-                                Uploading File(s)...
-                              </>
-                            ) : uploadedFiles.length > 0 ? (
-                              <>
-                                <Plus className="h-4 w-4" />
-                                Add More Files or Images ({uploadedFiles.length}/{MAX_THEORY_FILES_PER_QUESTION})
-                              </>
-                            ) : (
-                              <>
-                                <Upload className="h-4 w-4" />
-                                Choose PDF, Word, or Images (Multiple Allowed)
-                              </>
-                            )}
-                            <input
-                              type="file"
-                              multiple
-                              accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp,.gif,.heic,.heif,.bmp,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/*"
-                              disabled={uploadingFile}
-                              className="sr-only"
-                              onClick={beginFilePicker}
-                              onChange={(e) => {
-                                const selected = e.target.files;
-                                if (selected && selected.length > 0) {
-                                  handleTheoryFilesUpload(currentQ.question_id, selected);
-                                } else {
-                                  endFilePicker(800);
-                                }
-                                e.target.value = '';
-                              }}
-                            />
-                          </label>
+                          <div className="grid gap-2.5 sm:grid-cols-2">
+                            {/* Dedicated Document Picker (NO image/* so mobile phones open Files/Drive directly for PDF & Word) */}
+                            <div
+                              onTouchStart={beginFilePicker}
+                              onPointerDown={beginFilePicker}
+                              className="relative flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-blue-300 bg-white px-4 py-3 text-sm font-semibold text-navy-900 shadow-2xs hover:bg-blue-50/50 active:bg-blue-100/50"
+                            >
+                              {uploadingFile ? (
+                                <>
+                                  <Loader2 className="h-4 w-4 animate-spin text-royal-600" />
+                                  <span>Uploading...</span>
+                                </>
+                              ) : (
+                                <>
+                                  <FileText className="h-4 w-4 shrink-0 text-royal-600" />
+                                  <span>
+                                    {uploadedFiles.length > 0
+                                      ? `Add PDF / Word (${uploadedFiles.length}/${MAX_THEORY_FILES_PER_QUESTION})`
+                                      : 'Upload PDF / Word Document'}
+                                  </span>
+                                </>
+                              )}
+                              <input
+                                type="file"
+                                multiple
+                                accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                disabled={uploadingFile}
+                                aria-label="Upload PDF or Word Document"
+                                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                                onClick={beginFilePicker}
+                                onChange={(e) => {
+                                  const selected = e.target.files;
+                                  if (selected && selected.length > 0) {
+                                    handleTheoryFilesUpload(currentQ.question_id, selected);
+                                  } else {
+                                    endFilePicker(800);
+                                  }
+                                  e.target.value = '';
+                                }}
+                              />
+                            </div>
+
+                            {/* Dedicated Photo / Camera Picker */}
+                            <div
+                              onTouchStart={beginFilePicker}
+                              onPointerDown={beginFilePicker}
+                              className="relative flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-royal-700 shadow-2xs hover:bg-blue-50/40 active:bg-blue-100/40"
+                            >
+                              {uploadingFile ? (
+                                <>
+                                  <Loader2 className="h-4 w-4 animate-spin" />
+                                  <span>Uploading...</span>
+                                </>
+                              ) : (
+                                <>
+                                  <ImageIcon className="h-4 w-4 shrink-0" />
+                                  <span>
+                                    {uploadedFiles.length > 0 ? 'Add Photos / Camera' : 'Upload Photos / Camera'}
+                                  </span>
+                                </>
+                              )}
+                              <input
+                                type="file"
+                                multiple
+                                accept="image/*"
+                                disabled={uploadingFile}
+                                aria-label="Upload Photos or Camera Images"
+                                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                                onClick={beginFilePicker}
+                                onChange={(e) => {
+                                  const selected = e.target.files;
+                                  if (selected && selected.length > 0) {
+                                    handleTheoryFilesUpload(currentQ.question_id, selected);
+                                  } else {
+                                    endFilePicker(800);
+                                  }
+                                  e.target.value = '';
+                                }}
+                              />
+                            </div>
+                          </div>
                         )}
                       </div>
                     );

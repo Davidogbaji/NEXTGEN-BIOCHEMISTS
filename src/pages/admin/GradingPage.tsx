@@ -40,6 +40,9 @@ export function GradingPage() {
   const [feedbacks, setFeedbacks] = useState<Record<string, string>>({});
   const [overallRemarks, setOverallRemarks] = useState('');
   const [signedUrls, setSignedUrls] = useState<Record<string, string>>({});
+  const [downloadUrls, setDownloadUrls] = useState<Record<string, string>>({});
+  const [signErrors, setSignErrors] = useState<Record<string, string>>({});
+  const [expandedPdfPaths, setExpandedPdfPaths] = useState<Record<string, boolean>>({});
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -96,40 +99,110 @@ export function GradingPage() {
 
       const initialScores: Record<string, string> = {};
       const initialFeedbacks: Record<string, string> = {};
-      const filePathsToSign: string[] = [];
       const rows: GradingQuestionRow[] = [];
+
+      // Discover scripts & generate signed URLs via admin Edge Function (uses service_role + Storage scan fallback)
+      let remoteFilesByQuestion: Record<
+        string,
+        Array<{ path: string; name: string; mime: string; size: number }>
+      > = {};
+      let urlMap: Record<string, string> = {};
+      let dlMap: Record<string, string> = {};
+      let errMap: Record<string, string> = {};
+
+      try {
+        const scriptRes = await invokeEdgeFunction<{
+          filesByQuestion: typeof remoteFilesByQuestion;
+          signedUrls: Record<string, string>;
+          downloadUrls: Record<string, string>;
+          signErrors: Record<string, string>;
+        }>('admin-get-scripts', { attemptId: targetAttemptId });
+
+        remoteFilesByQuestion = scriptRes.filesByQuestion ?? {};
+        urlMap = scriptRes.signedUrls ?? {};
+        dlMap = scriptRes.downloadUrls ?? {};
+        errMap = scriptRes.signErrors ?? {};
+      } catch {
+        // Fallback to direct client-side signing if admin-get-scripts Edge Function is not yet deployed
+      }
+
+      const filePathsNeedingClientSign: Array<{ path: string; name: string }> = [];
 
       for (const link of eqRes.data ?? []) {
         const q = (Array.isArray(link.questions) ? link.questions[0] : link.questions) as Question;
         if (!q) continue;
         const maxMarks = Number(link.marks_override ?? q.marks ?? 1);
-        const answer = ansMap.get(q.id) ?? null;
+        const existingAnswer = ansMap.get(q.id) ?? null;
+
+        // Merge files discovered in Storage with files stored in student_answers
+        const answerFiles = getUploadedFilesFromAnswer(existingAnswer);
+        const storageFiles = remoteFilesByQuestion[q.id] ?? [];
+        const mergedFiles = [...answerFiles];
+        const seen = new Set(answerFiles.map((f) => f.path));
+        for (const sf of storageFiles) {
+          if (!seen.has(sf.path)) {
+            seen.add(sf.path);
+            mergedFiles.push(sf);
+          }
+        }
+
+        const mergedAnswer: StudentAnswer | null =
+          existingAnswer || mergedFiles.length > 0
+            ? {
+                ...(existingAnswer ?? {
+                  question_id: q.id,
+                  answer_json: {},
+                  theory_html: null,
+                  uploaded_file_path: mergedFiles[0]?.path ?? null,
+                  uploaded_file_name: mergedFiles[0]?.name ?? null,
+                  uploaded_file_mime: mergedFiles[0]?.mime ?? null,
+                  uploaded_file_size: mergedFiles[0]?.size ?? null,
+                  saved_at: new Date().toISOString(),
+                }),
+                answer_json: {
+                  ...(existingAnswer?.answer_json ?? {}),
+                  ...(mergedFiles.length > 0 ? { uploadedFiles: mergedFiles } : {}),
+                },
+              }
+            : null;
 
         if (!isQuestionAutoGradable(q.question_type, q.correct_answer)) {
-          initialScores[q.id] = String(answer?.manual_score ?? 0);
-          initialFeedbacks[q.id] = answer?.tutor_feedback ?? '';
+          initialScores[q.id] = String(mergedAnswer?.manual_score ?? 0);
+          initialFeedbacks[q.id] = mergedAnswer?.tutor_feedback ?? '';
         }
 
-        for (const f of getUploadedFilesFromAnswer(answer)) {
-          filePathsToSign.push(f.path);
+        for (const f of mergedFiles) {
+          if (!urlMap[f.path]) {
+            filePathsNeedingClientSign.push({ path: f.path, name: f.name });
+          }
         }
 
-        rows.push({ question: q, maxMarks, answer });
+        rows.push({ question: q, maxMarks, answer: mergedAnswer });
       }
 
-      const urlMap: Record<string, string> = {};
-      if (filePathsToSign.length > 0) {
+      if (filePathsNeedingClientSign.length > 0) {
         const signedResults = await Promise.allSettled(
-          filePathsToSign.map(async (path) => {
-            const { data: signed } = await supabase.storage
-              .from('theory-scripts')
-              .createSignedUrl(path, 3600);
-            return signed?.signedUrl ? ([path, signed.signedUrl] as const) : null;
+          filePathsNeedingClientSign.map(async ({ path, name }) => {
+            const [{ data: signed, error: signErr }, { data: dlSigned }] = await Promise.all([
+              supabase.storage.from('theory-scripts').createSignedUrl(path, 3600),
+              supabase.storage.from('theory-scripts').createSignedUrl(path, 3600, { download: name }),
+            ]);
+            return {
+              path,
+              viewUrl: signed?.signedUrl ?? null,
+              dlUrl: dlSigned?.signedUrl ?? signed?.signedUrl ?? null,
+              error: signErr?.message ?? null,
+            };
           }),
         );
         for (const r of signedResults) {
-          if (r.status === 'fulfilled' && r.value) {
-            urlMap[r.value[0]] = r.value[1];
+          if (r.status === 'fulfilled') {
+            if (r.value.viewUrl) {
+              urlMap[r.value.path] = r.value.viewUrl;
+              dlMap[r.value.path] = r.value.dlUrl ?? r.value.viewUrl;
+            } else if (r.value.error) {
+              errMap[r.value.path] = r.value.error;
+            }
           }
         }
       }
@@ -138,6 +211,8 @@ export function GradingPage() {
       setScores(initialScores);
       setFeedbacks(initialFeedbacks);
       setSignedUrls(urlMap);
+      setDownloadUrls(dlMap);
+      setSignErrors(errMap);
       setOverallRemarks(resRes.data?.remarks ?? '');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load submission for grading.');
@@ -480,33 +555,26 @@ export function GradingPage() {
                     )}
 
                     {uploadedFiles.length > 0 && (
-                      <div className="space-y-2.5">
+                      <div className="space-y-3">
                         <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
                           Attached Scripts &amp; Images ({uploadedFiles.length})
                         </p>
-                        <div className="grid gap-3 sm:grid-cols-2">
+                        <div className="space-y-3">
                           {uploadedFiles.map((fileItem, fIdx) => {
                             const fileUrl = signedUrls[fileItem.path];
+                            const dlUrl = downloadUrls[fileItem.path] ?? fileUrl;
+                            const signErr = signErrors[fileItem.path];
                             const isImg = isTheoryImageFile(fileItem);
+                            const isPdf =
+                              fileItem.mime?.toLowerCase().includes('pdf') ||
+                              fileItem.name.toLowerCase().endsWith('.pdf');
+                            const pdfExpanded = expandedPdfPaths[fileItem.path] ?? isPdf;
+
                             return (
                               <div
                                 key={fileItem.path}
-                                className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 space-y-2.5"
+                                className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 space-y-3"
                               >
-                                {isImg && fileUrl && (
-                                  <a
-                                    href={fileUrl}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="block overflow-hidden rounded-lg border border-blue-200 bg-white"
-                                  >
-                                    <img
-                                      src={fileUrl}
-                                      alt={fileItem.name}
-                                      className="max-h-56 w-full object-contain bg-slate-50"
-                                    />
-                                  </a>
-                                )}
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <div className="flex min-w-0 items-center gap-2.5 text-sm">
                                     {isImg ? (
@@ -519,34 +587,81 @@ export function GradingPage() {
                                         {fIdx + 1}. {fileItem.name}
                                       </p>
                                       <p className="text-xs text-slate-500">
-                                        {isImg ? 'Image' : 'Document'} •{' '}
+                                        {isImg ? 'Image' : isPdf ? 'PDF Script' : 'Word Document'} •{' '}
                                         {fileItem.size
                                           ? `${(fileItem.size / 1024).toFixed(1)} KB`
                                           : 'Uploaded'}
                                       </p>
                                     </div>
                                   </div>
-                                  {fileUrl && (
-                                    <a
-                                      href={fileUrl}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-royal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-royal-700"
-                                    >
-                                      {isImg ? (
-                                        <>
-                                          <ExternalLink className="h-3.5 w-3.5" />
-                                          Open Full Image
-                                        </>
-                                      ) : (
-                                        <>
-                                          <Download className="h-3.5 w-3.5" />
-                                          View / Download
-                                        </>
+
+                                  {fileUrl ? (
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      {isPdf && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setExpandedPdfPaths((prev) => ({
+                                              ...prev,
+                                              [fileItem.path]: !pdfExpanded,
+                                            }))
+                                          }
+                                          className="rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-xs font-semibold text-navy-900 hover:bg-blue-50"
+                                        >
+                                          {pdfExpanded ? 'Hide PDF Preview' : 'Preview PDF'}
+                                        </button>
                                       )}
-                                    </a>
+                                      <a
+                                        href={fileUrl}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-xs font-semibold text-royal-700 hover:bg-blue-50"
+                                      >
+                                        <ExternalLink className="h-3.5 w-3.5" />
+                                        {isImg ? 'Open Full Image' : 'Open in New Tab'}
+                                      </a>
+                                      {dlUrl && (
+                                        <a
+                                          href={dlUrl}
+                                          download={fileItem.name}
+                                          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-royal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-royal-700"
+                                        >
+                                          <Download className="h-3.5 w-3.5" />
+                                          Download
+                                        </a>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700">
+                                      Preview unavailable: {signErr ?? 'Signed URL could not be generated'}
+                                    </span>
                                   )}
                                 </div>
+
+                                {isImg && fileUrl && (
+                                  <a
+                                    href={fileUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="block overflow-hidden rounded-lg border border-blue-200 bg-white"
+                                  >
+                                    <img
+                                      src={fileUrl}
+                                      alt={fileItem.name}
+                                      className="max-h-72 w-full object-contain bg-slate-50"
+                                    />
+                                  </a>
+                                )}
+
+                                {isPdf && fileUrl && pdfExpanded && (
+                                  <div className="overflow-hidden rounded-lg border border-blue-200 bg-white">
+                                    <iframe
+                                      src={fileUrl}
+                                      title={`PDF Preview — ${fileItem.name}`}
+                                      className="h-[520px] w-full"
+                                    />
+                                  </div>
+                                )}
                               </div>
                             );
                           })}

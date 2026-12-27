@@ -15,6 +15,7 @@ import {
   Menu,
   Settings,
   ShieldCheck,
+  Trophy,
   Users,
   X,
 } from 'lucide-react';
@@ -30,6 +31,7 @@ const ADMIN_NAV = [
   { to: '/admin/submissions', label: 'Submissions', icon: FileSpreadsheet },
   { to: '/admin/grading', label: 'Grading', icon: ClipboardCheck },
   { to: '/admin/results', label: 'Results', icon: Award },
+  { to: '/admin/leaderboard', label: 'Leaderboard', icon: Trophy },
   { to: '/admin/reports', label: 'Reports', icon: BarChart3 },
   { to: '/admin/settings', label: 'Settings', icon: Settings },
 ];

@@ -67,11 +67,31 @@ Deno.serve(async (req) => {
 
     const nowIso = now.toISOString();
 
+    const incomingAnswerJson =
+      body?.answerJson && typeof body.answerJson === 'object'
+        ? { ...(body.answerJson as Record<string, unknown>) }
+        : {};
+
+    // Preserve previously saved uploadedFiles if this save request didn't explicitly modify files
+    if (body?.uploadedFile === undefined && !Array.isArray(incomingAnswerJson.uploadedFiles)) {
+      const { data: prevAns } = await serviceClient
+        .from('student_answers')
+        .select('answer_json')
+        .eq('attempt_id', attempt.id)
+        .eq('question_id', questionId)
+        .maybeSingle();
+
+      const prevFiles = (prevAns?.answer_json as { uploadedFiles?: unknown[] } | null)?.uploadedFiles;
+      if (Array.isArray(prevFiles) && prevFiles.length > 0) {
+        incomingAnswerJson.uploadedFiles = prevFiles;
+      }
+    }
+
     const payload: Record<string, unknown> = {
       attempt_id: attempt.id,
       question_id: questionId,
       student_id: auth.userId,
-      answer_json: body?.answerJson ?? {},
+      answer_json: incomingAnswerJson,
       theory_html: typeof body?.theoryHtml === 'string' ? body.theoryHtml : null,
       saved_at: nowIso,
     };

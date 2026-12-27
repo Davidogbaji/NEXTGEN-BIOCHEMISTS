@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Trophy,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
@@ -17,6 +18,7 @@ const STUDENT_NAV = [
   { to: '/student/exams', label: 'Examinations', icon: BookOpenCheck },
   { to: '/student/attempts', label: 'My Attempts', icon: History },
   { to: '/student/results', label: 'Published Results', icon: Award },
+  { to: '/student/leaderboard', label: 'Leaderboard', icon: Trophy },
 ];
 
 export function StudentLayout({ children }: { children?: ReactNode }) {

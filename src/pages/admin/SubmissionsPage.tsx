@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, ClipboardCheck, Eye, FileSpreadsheet, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, ClipboardCheck, Eye, FileSpreadsheet, FileText, ShieldAlert } from 'lucide-react';
+import { getUploadedFilesFromAnswer } from '../../lib/grading';
 import { invokeEdgeFunction, supabase } from '../../lib/supabase';
-import type { ExamAttempt, ExamViolation, Submission } from '../../types/database';
+import type { ExamAttempt, ExamViolation, StudentAnswer, Submission } from '../../types/database';
 import { Badge } from '../../components/ui/Badge';
 import { Modal } from '../../components/ui/Modal';
 import { EmptyState, ErrorBanner, LoadingSpinner } from '../../components/ui/StateViews';
@@ -10,6 +11,7 @@ import { EmptyState, ErrorBanner, LoadingSpinner } from '../../components/ui/Sta
 export function SubmissionsPage() {
   const [submissions, setSubmissions] = useState<Submission[]>([]);
   const [inProgress, setInProgress] = useState<ExamAttempt[]>([]);
+  const [scriptCountsByAttempt, setScriptCountsByAttempt] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -39,8 +41,32 @@ export function SubmissionsPage() {
       if (subRes.error) throw subRes.error;
       if (activeRes.error) throw activeRes.error;
 
-      setSubmissions((subRes.data as Submission[]) ?? []);
-      setInProgress((activeRes.data as ExamAttempt[]) ?? []);
+      const subs = (subRes.data as Submission[]) ?? [];
+      const active = (activeRes.data as ExamAttempt[]) ?? [];
+      setSubmissions(subs);
+      setInProgress(active);
+
+      const attemptIds = Array.from(
+        new Set([...subs.map((s) => s.attempt_id), ...active.map((a) => a.id)]),
+      );
+      if (attemptIds.length > 0) {
+        const { data: ansRows } = await supabase
+          .from('student_answers')
+          .select('attempt_id, answer_json, uploaded_file_path, uploaded_file_name, uploaded_file_mime, uploaded_file_size')
+          .in('attempt_id', attemptIds);
+
+        const counts: Record<string, number> = {};
+        for (const row of (ansRows as StudentAnswer[]) ?? []) {
+          if (!row.attempt_id) continue;
+          const files = getUploadedFilesFromAnswer(row);
+          if (files.length > 0) {
+            counts[row.attempt_id] = (counts[row.attempt_id] ?? 0) + files.length;
+          }
+        }
+        setScriptCountsByAttempt(counts);
+      } else {
+        setScriptCountsByAttempt({});
+      }
     } catch (err) {
       const msg =
         err && typeof err === 'object' && 'message' in err
@@ -161,6 +187,7 @@ export function SubmissionsPage() {
                   <th className="px-5 py-3.5 font-semibold">Examination</th>
                   <th className="px-5 py-3.5 font-semibold">Mode</th>
                   <th className="px-5 py-3.5 font-semibold">Violations</th>
+                  <th className="px-5 py-3.5 font-semibold">Scripts</th>
                   <th className="px-5 py-3.5 font-semibold">Score</th>
                   <th className="px-5 py-3.5 font-semibold">Grading</th>
                   <th className="px-5 py-3.5 font-semibold text-right">Actions</th>
@@ -213,6 +240,19 @@ export function SubmissionsPage() {
                           )}
                           {vCount} log(s)
                         </button>
+                      </td>
+                      <td className="px-5 py-3.5">
+                        {(scriptCountsByAttempt[sub.attempt_id] ?? 0) > 0 ? (
+                          <Link
+                            to={`/admin/grading/${sub.attempt_id}`}
+                            className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-royal-700 hover:bg-blue-100"
+                          >
+                            <FileText className="h-3.5 w-3.5" />
+                            {scriptCountsByAttempt[sub.attempt_id]} file(s)
+                          </Link>
+                        ) : (
+                          <span className="text-xs text-slate-400">None</span>
+                        )}
                       </td>
                       <td className="px-5 py-3.5 font-semibold text-slate-900">
                         {sub.total_score} / {sub.exams?.total_marks ?? '—'}

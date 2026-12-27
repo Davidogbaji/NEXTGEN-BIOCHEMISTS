@@ -211,6 +211,32 @@ describe('Theory Script File Validation & SEB Config', () => {
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     );
 
+    const docxMobileZip = validateTheoryUploadFile({
+      name: 'mobile-essay.docx',
+      type: 'application/zip',
+      size: 8192,
+    });
+    expect(docxMobileZip.valid).toBe(true);
+    expect(docxMobileZip.resolvedMime).toBe(
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    );
+
+    const pdfMobileXpdf = validateTheoryUploadFile({
+      name: 'scan.PDF',
+      type: 'application/x-pdf',
+      size: 16384,
+    });
+    expect(pdfMobileXpdf.valid).toBe(true);
+    expect(pdfMobileXpdf.resolvedMime).toBe('application/pdf');
+
+    const docMobileWps = validateTheoryUploadFile({
+      name: 'answer.doc',
+      type: 'application/wps-office.doc',
+      size: 4096,
+    });
+    expect(docMobileWps.valid).toBe(true);
+    expect(docMobileWps.resolvedMime).toBe('application/msword');
+
     expect(isTheoryImageFile({ name: 'page1.jpg', mime: 'image/jpeg' })).toBe(true);
     expect(isTheoryImageFile({ name: 'script.pdf', mime: 'application/pdf' })).toBe(false);
   });

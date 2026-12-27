@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Award, BookOpenCheck, Calendar, Clock, History, Lock, Play } from 'lucide-react';
+import { Award, BookOpenCheck, Calendar, Clock, History, Lock, Play, Trophy } from 'lucide-react';
 import { formatDurationUntil, getExamScheduleState } from '../../lib/grading';
 import { supabase } from '../../lib/supabase';
 import type { Exam, ExamAttempt, ExamResult } from '../../types/database';
@@ -86,13 +86,22 @@ export function StudentDashboard() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">
-          Welcome back, {profile?.full_name ?? 'Student'}
-        </h1>
-        <p className="text-sm text-slate-500">
-          View active assessments, resume in-progress sessions, and check published results.
-        </p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">
+            Welcome back, {profile?.full_name ?? 'Student'}
+          </h1>
+          <p className="text-sm text-slate-500">
+            View active assessments, resume in-progress sessions, and check published results.
+          </p>
+        </div>
+        <Link
+          to="/student/leaderboard"
+          className="inline-flex items-center gap-2 self-start rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-900 hover:bg-amber-100"
+        >
+          <Trophy className="h-4 w-4 text-amber-600" />
+          View Leaderboard
+        </Link>
       </div>
 
       {error && <ErrorBanner message={error} onRetry={loadDashboard} />}

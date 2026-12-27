@@ -248,6 +248,24 @@ export const THEORY_EXTENSION_MIME_MAP: Record<string, string> = {
 const THEORY_MIME_ALIASES: Record<string, string> = {
   'application/x-pdf': 'application/pdf',
   'application/acrobat': 'application/pdf',
+  'applications/vnd.pdf': 'application/pdf',
+  'text/pdf': 'application/pdf',
+  'text/x-pdf': 'application/pdf',
+  'application/vnd.ms-word': 'application/msword',
+  'application/x-msword': 'application/msword',
+  'application/doc': 'application/msword',
+  'application/ms-doc': 'application/msword',
+  'application/wps-office.doc': 'application/msword',
+  'application/wps-office.docx':
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-office':
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/kswps':
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/zip':
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/x-zip-compressed':
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'image/jpg': 'image/jpeg',
   'image/pjpeg': 'image/jpeg',
   'image/x-png': 'image/png',
@@ -257,6 +275,11 @@ const GENERIC_BINARY_MIMES = new Set([
   '',
   'application/octet-stream',
   'binary/octet-stream',
+  'application/download',
+  'application/force-download',
+  'application/x-download',
+  'application/unknown',
+  'unknown/unknown',
 ]);
 
 export const ALLOWED_THEORY_MIMES = new Set(Object.values(THEORY_EXTENSION_MIME_MAP));
@@ -271,16 +294,37 @@ function getFileExtension(filename: string): string {
 
 /**
  * Resolves the canonical MIME type for an uploaded document or image, falling back
- * to the file extension when the browser reports an empty or generic binary MIME.
+ * to the file extension when a desktop or mobile browser reports an empty,
+ * generic binary, or vendor-specific MIME (e.g. Android reporting application/zip for .docx).
  */
 export function resolveTheoryUploadMime(file: { name: string; type?: string | null }): string {
   const rawType = (file.type ?? '').trim().toLowerCase();
   const ext = getFileExtension(file.name);
   const extMime = THEORY_EXTENSION_MIME_MAP[ext] ?? '';
 
-  if (GENERIC_BINARY_MIMES.has(rawType)) {
-    return extMime || 'application/octet-stream';
+  if (extMime) {
+    if (GENERIC_BINARY_MIMES.has(rawType)) {
+      return extMime;
+    }
+    if (THEORY_MIME_ALIASES[rawType]) {
+      // Only map zip/office aliases to the extension's canonical MIME if extension matches a doc/docx/pdf
+      return extMime;
+    }
+    if (ALLOWED_THEORY_MIMES.has(rawType)) {
+      return rawType;
+    }
+    // Mobile file managers often report custom vendor MIME types for valid .pdf/.doc/.docx files
+    if (
+      (ext === '.pdf' || ext === '.doc' || ext === '.docx') &&
+      !rawType.startsWith('video/') &&
+      !rawType.startsWith('audio/') &&
+      rawType !== 'text/html' &&
+      rawType !== 'application/javascript'
+    ) {
+      return extMime;
+    }
   }
+
   if (THEORY_MIME_ALIASES[rawType]) {
     return THEORY_MIME_ALIASES[rawType];
   }

@@ -309,3 +309,24 @@ export interface InstitutionSettings {
   default_max_violations: number;
   updated_at: string;
 }
+
+export interface LeaderboardEntry {
+  rank: number;
+  student_id: string;
+  student_name: string;
+  student_code: string | null;
+  exams_completed: number;
+  total_score: number;
+  max_score: number;
+  average_percentage: number;
+  best_percentage: number;
+  is_current_user: boolean;
+}
+
+export interface LeaderboardExamOption {
+  id: string;
+  title: string;
+  subject_name: string;
+  subject_code: string;
+  class_id: string | null;
+}

@@ -65,6 +65,9 @@ const ObjectiveReviewPage = lazy(() =>
 const StudentResultsPage = lazy(() =>
   import('./pages/student/StudentResultsPage').then((m) => ({ default: m.StudentResultsPage })),
 );
+const LeaderboardPage = lazy(() =>
+  import('./pages/LeaderboardPage').then((m) => ({ default: m.LeaderboardPage })),
+);
 
 function PageLoader() {
   return (
@@ -120,6 +123,7 @@ export function App() {
                 <Route path="grading" element={<GradingPage />} />
                 <Route path="grading/:attemptId" element={<GradingPage />} />
                 <Route path="results" element={<ResultsPage />} />
+                <Route path="leaderboard" element={<LeaderboardPage />} />
                 <Route path="reports" element={<ReportsPage />} />
                 <Route path="settings" element={<SettingsPage />} />
               </Route>
@@ -139,6 +143,7 @@ export function App() {
                 <Route path="attempts" element={<StudentAttemptsPage />} />
                 <Route path="attempts/:attemptId/review" element={<ObjectiveReviewPage />} />
                 <Route path="results" element={<StudentResultsPage />} />
+                <Route path="leaderboard" element={<LeaderboardPage />} />
               </Route>
 
               {/* Dedicated Fullscreen-ready Exam Engine Route */}

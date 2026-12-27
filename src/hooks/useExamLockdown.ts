@@ -123,7 +123,13 @@ export function useExamLockdown({
 
     const handleWindowFocus = () => {
       if (filePickerActiveRef.current) {
-        endFilePicker(1500);
+        endFilePicker(1800);
+      }
+    };
+
+    const handlePageShow = () => {
+      if (filePickerActiveRef.current) {
+        endFilePicker(1800);
       }
     };
 
@@ -143,6 +149,10 @@ export function useExamLockdown({
 
     const handleContextMenu = (e: MouseEvent) => {
       if (!disableCopyPaste) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-file-upload-zone="true"]')) {
+        return;
+      }
       e.preventDefault();
       onViolation('context_menu', 'Right-click context menu attempt blocked.');
     };
@@ -185,6 +195,7 @@ export function useExamLockdown({
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('blur', handleWindowBlur);
     window.addEventListener('focus', handleWindowFocus);
+    window.addEventListener('pageshow', handlePageShow);
     document.addEventListener('fullscreenchange', handleFullscreenChange);
     document.addEventListener('contextmenu', handleContextMenu);
     document.addEventListener('copy', handleCopyCutPaste);
@@ -199,6 +210,7 @@ export function useExamLockdown({
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('blur', handleWindowBlur);
       window.removeEventListener('focus', handleWindowFocus);
+      window.removeEventListener('pageshow', handlePageShow);
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
       document.removeEventListener('contextmenu', handleContextMenu);
       document.removeEventListener('copy', handleCopyCutPaste);
