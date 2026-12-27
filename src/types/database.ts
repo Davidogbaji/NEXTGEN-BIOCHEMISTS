@@ -316,6 +316,7 @@ export interface LeaderboardEntry {
   student_name: string;
   student_code: string | null;
   exams_completed: number;
+  total_exams: number;
   total_score: number;
   max_score: number;
   average_percentage: number;

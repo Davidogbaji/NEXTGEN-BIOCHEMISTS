@@ -276,8 +276,47 @@ describe('ExamEnginePage UI & Navigation', () => {
     );
   });
 
-  it('provides dedicated PDF/Word document picker for mobile browsers and renders Leaderboard', async () => {
-    const { getByLabelText } = render(
+  it('provides dedicated PDF/Word document picker for mobile browsers and renders Leaderboard over equal marks', async () => {
+    vi.spyOn(supabaseModule.supabase, 'rpc').mockImplementation((fnName: string) => {
+      if (fnName === 'get_leaderboard') {
+        return Promise.resolve({
+          data: [
+            {
+              rank: 1,
+              student_id: 's1',
+              student_name: 'Adaeze Okafor',
+              student_code: 'NB-001',
+              exams_completed: 4,
+              total_exams: 4,
+              total_score: 360,
+              max_score: 425.5,
+              average_percentage: 84.61,
+              best_percentage: 92,
+              is_current_user: false,
+            },
+            {
+              rank: 2,
+              student_id: 's2',
+              student_name: 'Chidi Obi',
+              student_code: 'NB-002',
+              exams_completed: 1,
+              total_exams: 4,
+              total_score: 90,
+              max_score: 425.5,
+              average_percentage: 21.15,
+              best_percentage: 90,
+              is_current_user: true,
+            },
+          ],
+          error: null,
+        }) as unknown as ReturnType<typeof supabaseModule.supabase.rpc>;
+      }
+      return Promise.resolve({ data: [], error: null }) as unknown as ReturnType<
+        typeof supabaseModule.supabase.rpc
+      >;
+    });
+
+    const { getByLabelText, getByText, getAllByText } = render(
       <MemoryRouter>
         <AuthProvider>
           <LeaderboardPage />
@@ -286,5 +325,12 @@ describe('ExamEnginePage UI & Navigation', () => {
     );
     expect(getByLabelText(/Filter by Examination/i)).toBeInTheDocument();
     expect(getByLabelText(/Filter by Class/i)).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(getByText(/4 Exam\(s\) • Equal Max: 425\.5 Marks/)).toBeInTheDocument();
+      expect(getAllByText(/360 \/ 425\.5/).length).toBeGreaterThan(0);
+      expect(getAllByText(/90 \/ 425\.5/).length).toBeGreaterThan(0);
+      expect(getByText(/3 pending/i)).toBeInTheDocument();
+    });
   });
 });

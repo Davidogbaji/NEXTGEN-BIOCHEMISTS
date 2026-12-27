@@ -52,6 +52,7 @@ export function LeaderboardPage() {
         ...row,
         rank: Number(row.rank),
         exams_completed: Number(row.exams_completed),
+        total_exams: Number(row.total_exams ?? row.exams_completed),
         total_score: Number(row.total_score),
         max_score: Number(row.max_score),
         average_percentage: Number(row.average_percentage),
@@ -62,7 +63,7 @@ export function LeaderboardPage() {
       setError(
         err instanceof Error
           ? err.message
-          : 'Failed to load leaderboard. Make sure database migration 0010_leaderboard_rpc.sql has been applied.',
+          : 'Failed to load leaderboard. Make sure database migration 0011_equal_marks_leaderboard.sql has been applied.',
       );
     } finally {
       setLoading(false);
@@ -89,6 +90,8 @@ export function LeaderboardPage() {
 
   const topThree = entries.slice(0, 3);
   const currentUserEntry = entries.find((e) => e.is_current_user);
+  const equalTotalMarks = entries[0]?.max_score ?? 0;
+  const totalExamsCount = entries[0]?.total_exams ?? 0;
 
   const podiumStyles = [
     {
@@ -125,7 +128,14 @@ export function LeaderboardPage() {
               : 'See how you rank against your peers across published examinations.'}
           </p>
         </div>
-        <Badge variant="navy">Based on Published Results</Badge>
+        <div className="flex flex-wrap items-center gap-2">
+          {entries.length > 0 && (
+            <Badge variant="royal">
+              {totalExamsCount} Exam(s) • Equal Max: {equalTotalMarks} Marks
+            </Badge>
+          )}
+          <Badge variant="navy">Based on Published Results</Badge>
+        </div>
       </div>
 
       {error && <ErrorBanner message={error} onRetry={loadLeaderboard} />}
@@ -198,7 +208,7 @@ export function LeaderboardPage() {
               </div>
               <div className="flex flex-wrap gap-6 text-sm">
                 <div>
-                  <p className="text-xs text-blue-200">Average Score</p>
+                  <p className="text-xs text-blue-200">Overall % (Equal Marks)</p>
                   <p className="text-lg font-extrabold">{currentUserEntry.average_percentage}%</p>
                 </div>
                 <div>
@@ -208,8 +218,10 @@ export function LeaderboardPage() {
                   </p>
                 </div>
                 <div>
-                  <p className="text-xs text-blue-200">Exams Counted</p>
-                  <p className="text-lg font-extrabold">{currentUserEntry.exams_completed}</p>
+                  <p className="text-xs text-blue-200">Exams Completed</p>
+                  <p className="text-lg font-extrabold">
+                    {currentUserEntry.exams_completed} / {currentUserEntry.total_exams}
+                  </p>
                 </div>
               </div>
             </div>
@@ -250,7 +262,7 @@ export function LeaderboardPage() {
                     <div className="mt-4 flex items-end justify-between border-t border-slate-200/70 pt-3">
                       <div>
                         <p className="text-[11px] uppercase font-semibold text-slate-500">
-                          {selectedExamId === 'all' ? 'Average' : 'Score %'}
+                          {selectedExamId === 'all' ? 'Overall %' : 'Score %'}
                         </p>
                         <p className="text-2xl font-extrabold text-navy-900">
                           {entry.average_percentage}%
@@ -260,7 +272,9 @@ export function LeaderboardPage() {
                         <p className="font-semibold">
                           {entry.total_score} / {entry.max_score} pts
                         </p>
-                        <p>{entry.exams_completed} exam(s)</p>
+                        <p>
+                          {entry.exams_completed} / {entry.total_exams} exam(s)
+                        </p>
                       </div>
                     </div>
                   </div>
@@ -315,7 +329,16 @@ export function LeaderboardPage() {
                           {entry.student_code ?? '—'}
                         </p>
                       </td>
-                      <td className="px-5 py-3.5 text-slate-700">{entry.exams_completed}</td>
+                      <td className="px-5 py-3.5 text-slate-700">
+                        <span className="font-semibold text-slate-900">
+                          {entry.exams_completed} / {entry.total_exams}
+                        </span>
+                        {entry.exams_completed < entry.total_exams && (
+                          <span className="ml-1.5 inline-block rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 border border-amber-200">
+                            {entry.total_exams - entry.exams_completed} pending
+                          </span>
+                        )}
+                      </td>
                       <td className="px-5 py-3.5 font-semibold text-slate-900">
                         {entry.total_score} / {entry.max_score}
                       </td>
